@@ -1,11 +1,14 @@
 "use client";
 
+import { useEffect } from "react";
 import { Product } from "@/types";
 import { formatPrice } from "@/lib/mock-data";
 import { useCartStore } from "@/store/cart-store";
-import { Minus, Plus } from "lucide-react";
+import { attachFavoritesStorageSync, useFavoritesStore } from "@/store/favorites-store";
+import { Minus, Plus, Star } from "lucide-react";
 import { ProductImage } from "@/components/product-image";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
 interface ProductCardProps {
   product: Product;
@@ -14,10 +17,24 @@ interface ProductCardProps {
 
 export function ProductCard({ product, onOpenDetail }: ProductCardProps) {
   const { addItem, increaseQuantity, decreaseQuantity, items } = useCartStore();
+  const favoriteIds = useFavoritesStore((s) => s.favoriteIds);
+  const toggleFavorite = useFavoritesStore((s) => s.toggleFavorite);
+  const isFavorited = favoriteIds.includes(product.id);
+
+  useEffect(() => {
+    return attachFavoritesStorageSync();
+  }, []);
+
   const cartItem = items.find((i) => i.product.id === product.id);
   const isSoldOut =
     !product.isAvailable ||
     (product.stockQuantity !== undefined && product.stockQuantity <= 0);
+
+  const handleToggleFavorite = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const added = toggleFavorite(product.id);
+    toast.success(added ? "Ditambahkan ke favorit" : "Dihapus dari favorit");
+  };
 
   return (
     <div
@@ -26,20 +43,42 @@ export function ProductCard({ product, onOpenDetail }: ProductCardProps) {
     >
       {/* Image Area */}
       <div className={cn("relative", isSoldOut && "bg-neutral-200 dark:bg-neutral-800")}>
-        {isSoldOut && (
-          <span className="absolute right-2 top-2 z-10 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm">
-            Habis
+        <div className="absolute left-2 top-2 z-10 flex flex-col items-start gap-1">
+          {product.badge && (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-bold text-white ${
+                product.badge === "Terlaris" ? "bg-primary" : "bg-emerald-600"
+              }`}
+            >
+              {product.badge}
+            </span>
+          )}
+          {isSoldOut && (
+            <span className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm">
+              Habis
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={handleToggleFavorite}
+          aria-pressed={isFavorited}
+          aria-label={isFavorited ? `Hapus ${product.name} dari favorit` : `Tambah ${product.name} ke favorit`}
+          className="absolute right-0.5 top-0.5 z-10 flex h-11 w-11 items-center justify-center rounded-full transition active:scale-90"
+        >
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/90 shadow-sm backdrop-blur-sm dark:bg-neutral-900/90">
+            <Star
+              className={cn(
+                "h-4 w-4 transition-colors",
+                isFavorited
+                  ? "fill-amber-400 text-amber-400"
+                  : "text-neutral-400 hover:text-amber-500"
+              )}
+            />
           </span>
-        )}
-        {product.badge && (
-          <span
-            className={`absolute top-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-full text-white z-10 ${
-              product.badge === "Terlaris" ? "bg-primary" : "bg-emerald-600"
-            }`}
-          >
-            {product.badge}
-          </span>
-        )}
+        </button>
+
         <ProductImage
           src={product.imageUrl}
           alt={product.imageAlt ?? product.name}
@@ -74,6 +113,7 @@ export function ProductCard({ product, onOpenDetail }: ProductCardProps) {
               onClick={(e) => e.stopPropagation()}
             >
               <button
+                type="button"
                 onClick={() => decreaseQuantity(product.id)}
                 className="flex h-7 w-7 items-center justify-center rounded-full border border-neutral-200 transition hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
                 aria-label={`Kurangi ${product.name}`}
@@ -84,6 +124,7 @@ export function ProductCard({ product, onOpenDetail }: ProductCardProps) {
                 {cartItem.quantity}
               </span>
               <button
+                type="button"
                 onClick={() => increaseQuantity(product.id)}
                 className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-white transition hover:bg-primary/90"
                 aria-label={`Tambah ${product.name}`}
@@ -93,6 +134,7 @@ export function ProductCard({ product, onOpenDetail }: ProductCardProps) {
             </div>
           ) : (
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 addItem(product);

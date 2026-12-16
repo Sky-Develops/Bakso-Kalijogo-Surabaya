@@ -19,39 +19,44 @@ import {
   getSavedTrackingTokens,
   CUSTOMER_PHONE_KEY,
 } from "@/lib/tracking-tokens";
+import { attachFavoritesStorageSync, useFavoritesStore } from "@/store/favorites-store";
 import { formatPrice } from "@/lib/mock-data";
 import { Separator } from "@/components/ui/separator";
 import { Order } from "@/types";
 import { toast } from "sonner";
+import pkg from "../../../../package.json";
 
 const MENU_ITEMS = [
   {
     group: "Aktivitas",
     items: [
       { icon: Receipt, label: "Riwayat Pesanan", href: "/riwayat" },
-      { icon: Star, label: "Menu Favorit", href: "/menu" },
+      { icon: Star, label: "Menu Favorit", href: "/favorit" },
     ],
   },
   {
     group: "Pusat Bantuan",
     items: [
-      { icon: Info, label: "Tentang Aplikasi", href: "#" },
-      { icon: Phone, label: "Hubungi Kami", href: "#" },
-      { icon: HelpCircle, label: "Bantuan & FAQ", href: "#" },
+      { icon: Info, label: "Tentang Aplikasi", href: "/tentang" },
+      { icon: Phone, label: "Hubungi Kami", href: "/kontak" },
+      { icon: HelpCircle, label: "Bantuan & FAQ", href: "/bantuan" },
     ],
   },
 ];
 
 export default function ProfilPage() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const favoriteCount = useFavoritesStore((s) => s.favoriteIds.length);
 
   useEffect(() => {
+    const cleanupSync = attachFavoritesStorageSync();
     const tokens = getSavedTrackingTokens();
-    if (tokens.length === 0) return;
-
-    fetchOrdersByTokens(tokens)
-      .then((result) => setOrders(result))
-      .catch(() => setOrders([]));
+    if (tokens.length > 0) {
+      fetchOrdersByTokens(tokens)
+        .then((result) => setOrders(result))
+        .catch(() => setOrders([]));
+    }
+    return cleanupSync;
   }, []);
 
   const totalSpent = orders.reduce((sum, order) => sum + order.totalAmount, 0);
@@ -117,7 +122,7 @@ export default function ProfilPage() {
             </div>
           </Link>
           <Link
-            href="/menu"
+            href="/favorit"
             className="flex items-center gap-3 rounded-xl border border-neutral-100 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"
           >
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-100 dark:bg-orange-900/30">
@@ -125,7 +130,9 @@ export default function ProfilPage() {
             </div>
             <div className="min-w-0">
               <p className="text-sm font-semibold text-neutral-900 dark:text-white">Favorit</p>
-              <p className="truncate text-xs text-neutral-400">Menu pilihan</p>
+              <p className="truncate text-xs text-neutral-400">
+                {favoriteCount > 0 ? `${favoriteCount} menu` : "Menu pilihan"}
+              </p>
             </div>
           </Link>
         </div>
@@ -163,6 +170,7 @@ export default function ProfilPage() {
           ))}
 
           <button
+            type="button"
             onClick={handleClearDeviceData}
             className="flex w-full items-center gap-3 rounded-xl border border-red-100 bg-white p-4 text-red-500 transition-colors hover:bg-red-50 active:scale-[0.98] dark:border-red-900/30 dark:bg-neutral-900 dark:hover:bg-red-900/10"
           >
@@ -172,7 +180,7 @@ export default function ProfilPage() {
         </div>
 
         <p className="mt-6 text-center text-xs text-neutral-300 dark:text-neutral-600">
-          (c) 2026 Bakso Kalijogo Surabaya - v1.0.0
+          © 2026 Bakso Kalijogo Surabaya · v{pkg.version}
         </p>
       </div>
     </div>

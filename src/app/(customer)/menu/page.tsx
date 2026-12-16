@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, ShoppingCart, Utensils } from "lucide-react";
 import { products, categories } from "@/lib/mock-data";
@@ -20,6 +20,7 @@ export default function MenuPage() {
   const [loading, setLoading] = useState(true);
   const totalItems = useCartStore((state) => state.getTotalItems());
   const syncProducts = useCartStore((state) => state.syncProducts);
+  const chipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     let active = true;
@@ -50,6 +51,16 @@ export default function MenuPage() {
       active = false;
     };
   }, [syncProducts]);
+
+  useEffect(() => {
+    const activeChip = chipRefs.current[activeCategory];
+    if (!activeChip) return;
+    activeChip.scrollIntoView({
+      behavior: "smooth",
+      inline: "center",
+      block: "nearest",
+    });
+  }, [activeCategory]);
 
   const filtered = useMemo(() => {
     const keyword = search.toLowerCase();
@@ -101,8 +112,8 @@ export default function MenuPage() {
             </Link>
           </div>
 
-          <div className="mx-auto max-w-6xl px-4 pb-4 md:px-8 lg:px-10">
-            <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
+          <div className="mx-auto max-w-6xl px-4 pb-2 md:px-8 lg:px-10">
+            <div className="grid gap-3 lg:grid-cols-[1fr_auto] lg:items-end">
               <SearchInput
                 placeholder="Cari menu..."
                 value={search}
@@ -110,20 +121,41 @@ export default function MenuPage() {
                 className="rounded-full border-0 bg-white pr-4 text-neutral-700 shadow-sm placeholder:text-neutral-400 focus-visible:ring-0 dark:bg-neutral-800 dark:text-neutral-200"
               />
 
-              <div className="flex gap-2 overflow-x-auto flex-nowrap lg:flex-wrap lg:overflow-visible">
-                {menuCategories.map((category) => (
-                  <button
-                    key={category.id}
-                    onClick={() => setActiveCategory(category.id)}
-                    className={`flex-shrink-0 rounded-full px-4 py-1.5 text-sm font-semibold transition-all ${
-                      activeCategory === category.id
-                        ? "bg-white text-[#2D5016]"
-                        : "bg-white/12 text-white hover:bg-white/20"
-                    }`}
-                  >
-                    {category.name}
-                  </button>
-                ))}
+              {/* C7: Chip kategori dengan scrollbar tersembunyi, pb-3, snap-x, dan fade tepi */}
+              <div className="relative min-w-0">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-[#2D5016] to-transparent dark:from-[#1a3209] lg:hidden"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-[#2D5016] to-transparent dark:from-[#1a3209] lg:hidden"
+                />
+                <div
+                  role="tablist"
+                  aria-label="Filter kategori menu"
+                  className="flex flex-nowrap gap-2 overflow-x-auto px-1 pb-3 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:flex-wrap lg:overflow-visible lg:pb-2"
+                >
+                  {menuCategories.map((category) => (
+                    <button
+                      key={category.id}
+                      ref={(el) => {
+                        chipRefs.current[category.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeCategory === category.id}
+                      onClick={() => setActiveCategory(category.id)}
+                      className={`snap-start flex-shrink-0 rounded-full px-4 py-1.5 text-sm font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                        activeCategory === category.id
+                          ? "bg-white text-[#2D5016]"
+                          : "bg-white/12 text-white hover:bg-white/20"
+                      }`}
+                    >
+                      {category.name}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
