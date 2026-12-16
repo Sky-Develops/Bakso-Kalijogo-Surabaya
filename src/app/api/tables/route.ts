@@ -6,7 +6,7 @@ import {
   RawQrSession,
   RawTableOrder,
 } from "@/lib/table-mapper";
-import { ALL_ADMIN_ROLES, MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { ALL_ADMIN_ROLES, can, MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
 import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 
 const tableSchema = z.object({
@@ -129,9 +129,35 @@ export async function GET() {
   const orderByTable = new Map<string, RawTableOrder>();
   const orderByNumber = new Map<string, RawTableOrder>();
 
+  const thirtyDaysFromNow = Date.now() + 1000 * 60 * 60 * 24 * 30;
+  const extendedExpiryIso = new Date(Date.now() + QR_TTL_MS).toISOString();
+  const sessionsToExtend: string[] = [];
+
   sessions.forEach((session) => {
-    if (!sessionByTable.has(session.table_id)) sessionByTable.set(session.table_id, session);
+    if (!sessionByTable.has(session.table_id)) {
+      const expiresMs = new Date(session.expires_at).getTime();
+      if (
+        can(profile.role, "tables.manage") &&
+        Number.isFinite(expiresMs) &&
+        expiresMs < thirtyDaysFromNow
+      ) {
+        sessionsToExtend.push(session.id);
+        sessionByTable.set(session.table_id, {
+          ...session,
+          expires_at: extendedExpiryIso,
+        });
+      } else {
+        sessionByTable.set(session.table_id, session);
+      }
+    }
   });
+
+  if (sessionsToExtend.length > 0) {
+    await supabase
+      .from("qr_sessions")
+      .update({ expires_at: extendedExpiryIso })
+      .in("id", sessionsToExtend);
+  }
 
   orders.forEach((order) => {
     if (order.table_id && !orderByTable.has(order.table_id)) {

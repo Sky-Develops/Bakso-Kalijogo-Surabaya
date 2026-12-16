@@ -392,6 +392,11 @@ export default function AdminTablesPage() {
                         {new Date(table.activeQrSession.expiresAt).toLocaleDateString("id-ID")}
                       </p>
                     )}
+                    {table.qrCodeUrl?.includes("localhost") && (
+                      <p className="mt-1 text-[10px] font-semibold text-amber-600">
+                        URL QR masih localhost — klik Buat ulang QR
+                      </p>
+                    )}
                     {table.currentOrder && (
                       <button
                         type="button"
