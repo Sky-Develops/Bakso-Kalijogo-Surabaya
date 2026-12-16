@@ -11,12 +11,13 @@ import {
   ShoppingBag,
   Trash2,
 } from "lucide-react";
-import { fetchOrdersByTokens } from "@/lib/order-api";
+import { cancelMyOrder, fetchOrdersByTokens } from "@/lib/order-api";
 import {
+  clearSavedOrders,
   getSavedTrackingTokens,
   saveTrackingToken,
-  removeTrackingToken,
 } from "@/lib/tracking-tokens";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { formatPrice, formatDate, ORDER_STATUS_MAP } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { ProductImage } from "@/components/product-image";
@@ -28,6 +29,8 @@ export default function RiwayatPage() {
   const [tokenInput, setTokenInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const [cancellingToken, setCancellingToken] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
     setLoading(true);
@@ -42,11 +45,28 @@ export default function RiwayatPage() {
       setOrders(list);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal memuat riwayat pesanan.");
+      setError(toUserMessage(err));
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleCancelOrder = async (order: Order) => {
+    if (!order.trackingToken) return;
+    const confirmed = window.confirm(`Batalkan pesanan ${order.orderNumber}?`);
+    if (!confirmed) return;
+
+    setCancellingToken(order.trackingToken);
+    try {
+      await cancelMyOrder(order.trackingToken);
+      toast.success("Pesanan berhasil dibatalkan.");
+      await loadHistory();
+    } catch (err) {
+      toast.error(toUserMessage(err));
+    } finally {
+      setCancellingToken(null);
+    }
+  };
 
   useEffect(() => {
     void loadHistory();
@@ -68,7 +88,7 @@ export default function RiwayatPage() {
     const confirm = window.confirm("Hapus seluruh riwayat pesanan yang tersimpan di perangkat ini?");
     if (!confirm) return;
 
-    window.localStorage.removeItem("bakso_tracking_tokens");
+    clearSavedOrders();
     setOrders([]);
     toast.success("Riwayat di perangkat ini berhasil dihapus.");
   };
@@ -158,50 +178,71 @@ export default function RiwayatPage() {
               const firstItem = order.items[0];
               const tokenTarget = order.trackingToken || order.id;
 
-              return (
-                <Link
-                  key={order.id}
-                  href={`/pesanan/${tokenTarget}`}
-                  className="flex gap-3 rounded-xl border border-neutral-100 bg-white p-4 transition-transform active:scale-[0.98] dark:border-neutral-800 dark:bg-neutral-900"
-                >
-                  <ProductImage
-                    src={firstItem?.productImage}
-                    alt={firstItem?.productName ?? order.orderNumber}
-                    className="h-14 w-14 flex-shrink-0 rounded-xl"
-                    sizes="56px"
-                  />
+              const canCancel =
+                order.status === "PENDING" &&
+                order.paymentStatus === "UNPAID" &&
+                !!order.trackingToken;
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="truncate text-sm font-bold text-neutral-900 dark:text-white">
-                        {order.orderNumber}
+              return (
+                <div
+                  key={order.id}
+                  className="flex flex-col gap-3 rounded-xl border border-neutral-100 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900"
+                >
+                  <Link
+                    href={`/pesanan/${tokenTarget}`}
+                    className="flex gap-3 transition-transform active:scale-[0.98]"
+                  >
+                    <ProductImage
+                      src={firstItem?.productImage}
+                      alt={firstItem?.productName ?? order.orderNumber}
+                      className="h-14 w-14 flex-shrink-0 rounded-xl"
+                      sizes="56px"
+                    />
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-sm font-bold text-neutral-900 dark:text-white">
+                          {order.orderNumber}
+                        </p>
+                        <span
+                          className={cn(
+                            "flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold",
+                            status.color
+                          )}
+                        >
+                          {status.label}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-400">
+                        <Clock className="h-3 w-3" />
+                        {formatDate(order.createdAt)}
                       </p>
-                      <span
-                        className={cn(
-                          "flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold",
-                          status.color
-                        )}
-                      >
-                        {status.label}
-                      </span>
+                      <p className="mt-1 truncate text-xs text-neutral-500 dark:text-neutral-400">
+                        {firstItem ? firstItem.productName : `${totalQty || 1} item`}
+                      </p>
+                      <div className="mt-2 flex items-center justify-between">
+                        <span className="text-sm font-bold text-primary">
+                          {formatPrice(order.totalAmount)}
+                        </span>
+                        <span className="flex items-center gap-0.5 text-xs font-semibold text-[#2D5016]">
+                          Detail <ChevronRight className="h-3 w-3" />
+                        </span>
+                      </div>
                     </div>
-                    <p className="mt-0.5 flex items-center gap-1 text-xs text-neutral-400">
-                      <Clock className="h-3 w-3" />
-                      {formatDate(order.createdAt)}
-                    </p>
-                    <p className="mt-1 truncate text-xs text-neutral-500 dark:text-neutral-400">
-                      {firstItem ? firstItem.productName : `${totalQty || 1} item`}
-                    </p>
-                    <div className="mt-2 flex items-center justify-between">
-                      <span className="text-sm font-bold text-primary">
-                        {formatPrice(order.totalAmount)}
-                      </span>
-                      <span className="flex items-center gap-0.5 text-xs font-semibold text-[#2D5016]">
-                        Detail <ChevronRight className="h-3 w-3" />
-                      </span>
-                    </div>
-                  </div>
-                </Link>
+                  </Link>
+                  {canCancel && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelOrder(order)}
+                      disabled={cancellingToken === order.trackingToken}
+                      className="w-full rounded-lg border border-red-200 bg-red-50 py-2 text-xs font-bold text-red-600 transition hover:bg-red-100 disabled:opacity-50 dark:border-red-900/30 dark:bg-red-900/10 dark:text-red-400"
+                    >
+                      {cancellingToken === order.trackingToken
+                        ? "Membatalkan..."
+                        : "Batalkan pesanan"}
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

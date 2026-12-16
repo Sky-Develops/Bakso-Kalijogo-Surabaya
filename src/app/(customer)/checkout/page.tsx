@@ -6,6 +6,7 @@ import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
+  AlertTriangle,
   ArrowLeft,
   Banknote,
   CheckCircle2,
@@ -21,7 +22,12 @@ import { useCartStore } from "@/store/cart-store";
 import { useSettingsStore } from "@/store/settings-store";
 import { formatPrice } from "@/lib/mock-data";
 import { CUSTOMER_PHONE_KEY, createOrder } from "@/lib/order-api";
-import { DELIVERY_AREAS, getDeliveryArea } from "@/lib/delivery";
+import {
+  DeliveryArea,
+  FALLBACK_DELIVERY_AREAS,
+  fetchDeliveryAreas,
+} from "@/lib/delivery";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { PaymentMethod, OrderType } from "@/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -45,25 +51,17 @@ const checkoutSchema = z
     address: z.string().trim().max(300, "Alamat maksimal 300 karakter").optional(),
     notes: z.string().trim().max(300, "Catatan maksimal 300 karakter").optional(),
     orderType: z.enum(["ONLINE", "TAKEAWAY", "DINE_IN"]),
-    deliveryArea: z.enum(["0-3km", "3-6km", "outside"]).optional(),
+    deliveryArea: z.string().optional(),
     paymentMethod: z.enum(["CASH", "QRIS", "TRANSFER_BANK"]),
   })
   .refine(
     (data) => {
-      if (data.orderType === "ONLINE") return !!data.address && data.address.length >= 5 && data.address.length <= 300;
+      if (data.orderType === "ONLINE") {
+        return !!data.address && data.address.length >= 5 && data.address.length <= 300;
+      }
       return true;
     },
     { message: "Alamat lengkap wajib diisi (5-300 karakter)", path: ["address"] }
-  )
-  .refine(
-    (data) => {
-      if (data.orderType !== "ONLINE") return true;
-      return data.deliveryArea !== "outside";
-    },
-    {
-      message: "Alamat di luar radius delivery. Silakan pilih ambil sendiri atau hubungi outlet.",
-      path: ["deliveryArea"],
-    }
   );
 
 type CheckoutFormValues = z.infer<typeof checkoutSchema>;
@@ -95,6 +93,9 @@ export default function CheckoutPage() {
   const router = useRouter();
   const { items, getSubtotal, orderType, setOrderType, clearCart } = useCartStore();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deliveryAreas, setDeliveryAreas] = useState<DeliveryArea[]>([]);
+  const [areasLoading, setAreasLoading] = useState(true);
+  const [areasError, setAreasError] = useState<string | null>(null);
 
   const subtotal = getSubtotal();
   const totalItems = items.reduce((sum, item) => sum + item.quantity, 0);
@@ -108,22 +109,56 @@ export default function CheckoutPage() {
   } = useForm<CheckoutFormValues>({
     resolver: zodResolver(checkoutSchema),
     defaultValues: {
-      orderType,
-      deliveryArea: "0-3km",
+      orderType: orderType === "DINE_IN" ? "ONLINE" : orderType,
+      deliveryArea: "",
       paymentMethod: "QRIS",
     },
   });
 
   const { settings, loadSettings } = useSettingsStore();
   const paymentConfig = settings?.paymentConfig;
-
+  const isStoreOpen = settings?.websiteConfig?.isOpen ?? true;
   const serviceFee = settings?.serviceFee ?? 1000;
-  // If we wanted to use default delivery fee for some reason, it's settings?.deliveryFeeDefault
-  // but checkout uses distance-based fee if we keep that. I'll just use the serviceFee.
 
   const watchedOrderType = useWatch({ control, name: "orderType" });
   const watchedDeliveryArea = useWatch({ control, name: "deliveryArea" });
   const watchedPayment = useWatch({ control, name: "paymentMethod" });
+
+  useEffect(() => {
+    if (!settings) {
+      void loadSettings();
+    }
+  }, [loadSettings, settings]);
+
+  useEffect(() => {
+    let active = true;
+    setAreasLoading(true);
+    setAreasError(null);
+
+    fetchDeliveryAreas()
+      .then((areas) => {
+        if (!active) return;
+        const resolved = areas.length > 0 ? areas : FALLBACK_DELIVERY_AREAS;
+        setDeliveryAreas(resolved);
+        if (resolved[0]) {
+          setValue("deliveryArea", resolved[0].name);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAreasError(toUserMessage(err));
+        setDeliveryAreas(FALLBACK_DELIVERY_AREAS);
+        setValue("deliveryArea", FALLBACK_DELIVERY_AREAS[0].name);
+      })
+      .finally(() => {
+        if (active) setAreasLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [setValue]);
+
   const availablePaymentOptions = useMemo(() => {
     if (!settings) return PAYMENT_OPTIONS;
     return PAYMENT_OPTIONS.filter((option) => {
@@ -137,23 +172,24 @@ export default function CheckoutPage() {
       return true;
     });
   }, [settings, paymentConfig]);
-  const selectedDeliveryArea = getDeliveryArea(watchedDeliveryArea ?? "0-3km");
-  
+
+  const selectedDeliveryArea = useMemo(() => {
+    return (
+      deliveryAreas.find((a) => a.name === watchedDeliveryArea || a.id === watchedDeliveryArea) ??
+      deliveryAreas[0] ??
+      null
+    );
+  }, [deliveryAreas, watchedDeliveryArea]);
+
   const shippingFee =
-    watchedOrderType === "ONLINE" && selectedDeliveryArea.available
+    watchedOrderType === "ONLINE" && selectedDeliveryArea
       ? selectedDeliveryArea.fee
       : 0;
-      
-  const total = subtotal + shippingFee + serviceFee;
-  const deliveryBlocked =
-    watchedOrderType === "ONLINE" && !selectedDeliveryArea.available;
-  const paymentBlocked = availablePaymentOptions.length === 0;
 
-  useEffect(() => {
-    if (!settings) {
-      void loadSettings();
-    }
-  }, [loadSettings, settings]);
+  const estimatedTotal = subtotal + shippingFee + serviceFee;
+  const deliveryBlocked =
+    watchedOrderType === "ONLINE" && !areasLoading && deliveryAreas.length === 0;
+  const paymentBlocked = availablePaymentOptions.length === 0;
 
   useEffect(() => {
     if (!settings || availablePaymentOptions.length === 0) return;
@@ -171,20 +207,22 @@ export default function CheckoutPage() {
       toast.error("Maksimal 30 jenis menu per pesanan.");
       return;
     }
-    if (settings?.websiteConfig && !settings.websiteConfig.isOpen) {
+    if (!isStoreOpen) {
       toast.error("Warung saat ini sedang tutup.");
+      return;
+    }
+    if (data.orderType === "ONLINE" && !selectedDeliveryArea) {
+      toast.error("Area pengiriman belum tersedia.");
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const deliveryArea =
-        data.orderType === "ONLINE" ? getDeliveryArea(data.deliveryArea ?? "0-3km") : null;
       const { result } = await createOrder({
         customerName: data.name,
         customerPhone: data.phone.trim(),
         deliveryAddress: data.address,
-        deliveryArea: deliveryArea?.label,
+        deliveryArea: data.orderType === "ONLINE" ? selectedDeliveryArea?.name : undefined,
         notes: data.notes,
         orderType: data.orderType,
         paymentMethod: data.paymentMethod,
@@ -197,12 +235,12 @@ export default function CheckoutPage() {
 
       window.localStorage.setItem(CUSTOMER_PHONE_KEY, data.phone.replace(/\D/g, ""));
       clearCart();
-      toast.success("Pesanan berhasil masuk ke sistem!");
+      toast.success(
+        `Pesanan #${result.orderNumber} masuk (${formatPrice(result.totalAmount)})!`
+      );
       router.push(`/pesanan/${result.trackingToken}`);
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Pesanan gagal dibuat. Coba lagi.";
-      toast.error(message);
+      toast.error(toUserMessage(error));
     } finally {
       setIsSubmitting(false);
     }
@@ -267,6 +305,15 @@ export default function CheckoutPage() {
           </div>
         </div>
       </div>
+
+      {!isStoreOpen && (
+        <div className="mx-auto max-w-5xl px-4 pt-4">
+          <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300">
+            <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+            <span>Warung saat ini sedang tutup sementara dan belum menerima pesanan baru.</span>
+          </div>
+        </div>
+      )}
 
       <form
         id="checkout-form"
@@ -374,38 +421,58 @@ export default function CheckoutPage() {
 
                   <div className="sm:col-span-2">
                     <label className="mb-2 block text-sm font-medium text-neutral-700 dark:text-neutral-300">
-                      Radius Pengiriman
+                      Area Pengiriman
                     </label>
-                    <div className="grid gap-2 sm:grid-cols-3">
-                      {DELIVERY_AREAS.map((area) => (
-                        <label
-                          key={area.id}
-                          className={cn(
-                            "cursor-pointer rounded-xl border-2 p-3 text-sm transition-all",
-                            watchedDeliveryArea === area.id
-                              ? "border-[#2D5016] bg-[#2D5016]/5"
-                              : "border-neutral-200 dark:border-neutral-700",
-                            !area.available && "opacity-70"
-                          )}
-                        >
-                          <input
-                            type="radio"
-                            value={area.id}
-                            {...register("deliveryArea")}
-                            className="sr-only"
-                          />
-                          <span className="block font-semibold text-neutral-900 dark:text-white">
-                            {area.label}
-                          </span>
-                          <span className="mt-0.5 block text-xs text-neutral-500">
-                            {area.available ? `${formatPrice(area.fee)} - ${area.eta}` : area.eta}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                    {errors.deliveryArea && (
-                      <p className="mt-1 text-xs text-red-500">
-                        {errors.deliveryArea.message}
+                    {areasLoading ? (
+                      <div className="flex items-center gap-2 rounded-xl border border-neutral-200 p-3 text-xs text-neutral-500 dark:border-neutral-700">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Memuat area pengiriman...
+                      </div>
+                    ) : deliveryAreas.length === 0 ? (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                        Area pengiriman belum tersedia. Silakan pilih Ambil Sendiri.
+                      </div>
+                    ) : (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {deliveryAreas.map((area) => {
+                          const checked = selectedDeliveryArea?.id === area.id;
+                          return (
+                            <label
+                              key={area.id}
+                              className={cn(
+                                "cursor-pointer rounded-xl border-2 p-3 text-sm transition-all",
+                                checked
+                                  ? "border-[#2D5016] bg-[#2D5016]/5"
+                                  : "border-neutral-200 dark:border-neutral-700"
+                              )}
+                            >
+                              <input
+                                type="radio"
+                                value={area.name}
+                                {...register("deliveryArea")}
+                                onChange={() => setValue("deliveryArea", area.name)}
+                                className="sr-only"
+                              />
+                              <span className="block font-semibold text-neutral-900 dark:text-white">
+                                {area.name}
+                              </span>
+                              <span className="mt-0.5 block text-xs text-neutral-500">
+                                {formatPrice(area.fee)}
+                                {area.eta ? ` · ${area.eta}` : ""}
+                              </span>
+                              {area.description && (
+                                <span className="mt-0.5 block text-[11px] text-neutral-400">
+                                  {area.description}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {areasError && (
+                      <p className="mt-1 text-xs text-amber-600">
+                        Memakai tarif standar ({areasError})
                       </p>
                     )}
                   </div>
@@ -473,9 +540,11 @@ export default function CheckoutPage() {
                 <p className="font-bold text-neutral-900 dark:text-white">
                   {paymentConfig.bankName || "Bank"} {paymentConfig.bankAccountNumber || "-"}
                 </p>
-                <p className="text-xs text-neutral-500">a.n. {paymentConfig.bankAccountHolder || settings?.restaurantName || "Restoran"}</p>
-                <p className="mt-2 text-xs text-neutral-500">Transfer sesuai nominal berikut:</p>
-                <p className="text-lg font-extrabold text-[#2D5016]">{formatPrice(total)}</p>
+                <p className="text-xs text-neutral-500">
+                  a.n. {paymentConfig.bankAccountHolder || settings?.restaurantName || "Restoran"}
+                </p>
+                <p className="mt-2 text-xs text-neutral-500">Estimasi nominal transfer:</p>
+                <p className="text-lg font-extrabold text-[#2D5016]">{formatPrice(estimatedTotal)}</p>
               </div>
             )}
             {watchedPayment === "QRIS" && paymentConfig?.qrisEnabled && (
@@ -483,19 +552,28 @@ export default function CheckoutPage() {
                 {paymentConfig.qrisImageUrl ? (
                   <>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={paymentConfig.qrisImageUrl} alt="QRIS pembayaran" className="mx-auto h-40 w-40 rounded-lg object-contain" />
+                    <img
+                      src={paymentConfig.qrisImageUrl}
+                      alt="QRIS pembayaran"
+                      className="mx-auto h-40 w-40 rounded-lg object-contain"
+                    />
                   </>
                 ) : (
-                  <p className="text-center text-xs text-neutral-500">Gambar QRIS belum diatur admin.</p>
+                  <p className="text-center text-xs text-neutral-500">
+                    Gambar QRIS belum diatur admin.
+                  </p>
                 )}
-                <p className="mt-2 text-center text-xs text-neutral-500">Bayar sesuai total: <span className="font-bold text-[#2D5016]">{formatPrice(total)}</span></p>
+                <p className="mt-2 text-center text-xs text-neutral-500">
+                  Estimasi total:{" "}
+                  <span className="font-bold text-[#2D5016]">{formatPrice(estimatedTotal)}</span>
+                </p>
               </div>
             )}
           </section>
 
           <section className="rounded-xl border border-neutral-100 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
             <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
-              Ringkasan
+              Estimasi Ringkasan
             </p>
             <p className="text-sm text-neutral-500 dark:text-neutral-400">
               {totalItems} item (
@@ -516,9 +594,10 @@ export default function CheckoutPage() {
                   <span className="text-right">{formatPrice(shippingFee)}</span>
                 </div>
               )}
-              {watchedOrderType === "ONLINE" && (
+              {watchedOrderType === "ONLINE" && selectedDeliveryArea && (
                 <p className="text-xs text-neutral-400">
-                  {selectedDeliveryArea.label} - {selectedDeliveryArea.eta}
+                  {selectedDeliveryArea.name}
+                  {selectedDeliveryArea.eta ? ` - ${selectedDeliveryArea.eta}` : ""}
                 </p>
               )}
               <div className="flex justify-between gap-4 text-neutral-500">
@@ -526,9 +605,12 @@ export default function CheckoutPage() {
                 <span className="text-right">{formatPrice(serviceFee)}</span>
               </div>
               <div className="flex justify-between gap-4 border-t border-neutral-100 pt-2 font-bold text-neutral-900 dark:border-neutral-800 dark:text-white">
-                <span>Total</span>
-                <span className="text-right text-primary">{formatPrice(total)}</span>
+                <span>Estimasi Total</span>
+                <span className="text-right text-primary">{formatPrice(estimatedTotal)}</span>
               </div>
+              <p className="text-[11px] text-neutral-400">
+                Total final dihitung otomatis oleh server saat pesanan dibuat.
+              </p>
             </div>
           </section>
         </div>
@@ -538,10 +620,10 @@ export default function CheckoutPage() {
         <button
           type="submit"
           form="checkout-form"
-          disabled={isSubmitting || deliveryBlocked || paymentBlocked}
+          disabled={isSubmitting || deliveryBlocked || paymentBlocked || !isStoreOpen}
           className={cn(
             "flex w-full items-center justify-center gap-2 rounded-2xl bg-[#2D5016] py-4 font-bold text-white shadow-lg transition-all active:scale-95",
-            isSubmitting || deliveryBlocked || paymentBlocked
+            isSubmitting || deliveryBlocked || paymentBlocked || !isStoreOpen
               ? "cursor-not-allowed opacity-70"
               : "hover:bg-[#2D5016]/90"
           )}
@@ -551,8 +633,14 @@ export default function CheckoutPage() {
               <Loader2 className="h-4 w-4 animate-spin" />
               Memproses Pesanan...
             </>
+          ) : !isStoreOpen ? (
+            "Warung sedang tutup"
+          ) : paymentBlocked ? (
+            "Pembayaran belum tersedia"
+          ) : deliveryBlocked ? (
+            "Area pengiriman belum tersedia"
           ) : (
-            paymentBlocked ? "Pembayaran belum tersedia" : deliveryBlocked ? "Alamat di luar radius" : "Buat Pesanan"
+            "Buat Pesanan"
           )}
         </button>
       </div>

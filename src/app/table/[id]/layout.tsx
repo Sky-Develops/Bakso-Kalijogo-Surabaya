@@ -87,7 +87,7 @@ export default function TableLayout({
           <div className="mx-4 mt-3 rounded-xl border border-red-200 bg-red-50 p-4 text-center text-red-700 dark:border-red-900/30 dark:bg-red-900/20 dark:text-red-300">
             <div className="flex items-center justify-center gap-2 font-bold text-sm">
               <AlertTriangle className="h-5 w-5 text-red-600" />
-              <span>QR kedaluwarsa, scan ulang</span>
+              <span>Sesi meja kedaluwarsa, scan ulang QR</span>
             </div>
             <p className="mt-1 text-xs text-red-600/80">
               Sesi meja telah berakhir atau token tidak valid. Silakan scan ulang QR code di meja Anda.

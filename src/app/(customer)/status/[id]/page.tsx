@@ -20,6 +20,7 @@ import { fetchOrderByToken, cancelMyOrder, OrderDetailResult } from "@/lib/order
 import { toWhatsAppUrl } from "@/lib/delivery";
 import { cn } from "@/lib/utils";
 import { OrderStatus } from "@/types";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { toast } from "sonner";
 
 const TRACKING_STEPS: {
@@ -117,7 +118,7 @@ export default function OrderStatusPage({
       void loadOrder();
     };
 
-    pollingRef.current = setInterval(poll, 8000);
+    pollingRef.current = setInterval(poll, 5000);
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -143,8 +144,7 @@ export default function OrderStatusPage({
       toast.success("Pesanan berhasil dibatalkan.");
       await loadOrder();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal membatalkan pesanan.";
-      toast.error(msg);
+      toast.error(toUserMessage(err));
     } finally {
       setIsCancelling(false);
     }

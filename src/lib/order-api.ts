@@ -1,15 +1,13 @@
 import { Order, OrderStatus, OrderType, PaymentMethod, PaymentStatus } from "@/types";
 import { createClient } from "@/utils/supabase/client";
-import { getSavedTrackingTokens, saveTrackingToken } from "./tracking-tokens";
+import { getSavedTrackingTokens, saveTrackingOrder } from "./tracking-tokens";
+import { toUserMessage } from "./supabase-errors";
 
 export { CUSTOMER_PHONE_KEY } from "./tracking-tokens";
 
 export type CreateOrderItemInput = {
   menuItemId?: string;
   productId?: string;
-  productName?: string;
-  productImage?: string | null;
-  price?: number;
   quantity: number;
   notes?: string;
 };
@@ -24,9 +22,6 @@ export type CreateOrderInput = {
   paymentMethod: PaymentMethod;
   qrToken?: string;
   tableId?: string;
-  tableNumber?: string;
-  shippingFee?: number;
-  serviceFee?: number;
   items: CreateOrderItemInput[];
 };
 
@@ -35,6 +30,8 @@ export type UpdateOrderInput = {
   paymentStatus?: PaymentStatus;
   driverName?: string | null;
   driverPhone?: string | null;
+  deliveryProofPath?: string | null;
+  deletedAt?: string | null;
 };
 
 export type CreateOrderResult = {
@@ -84,8 +81,7 @@ export type QrSessionResult =
 
 /**
  * Creates an order via the secure `create_order` Supabase RPC function.
- * Note: Prices and totals are NOT sent from the client; they are calculated
- * securely on the server by the database function.
+ * Prices, shipping fee, service fee, and stock are computed strictly on the server.
  */
 export async function createOrder(payload: CreateOrderInput): Promise<{
   order: Order;
@@ -99,7 +95,7 @@ export async function createOrder(payload: CreateOrderInput): Promise<{
     ...(item.notes ? { notes: item.notes.slice(0, 300) } : {}),
   }));
 
-  const { data, error } = await (supabase.rpc as any)("create_order", {
+  const { data, error } = await supabase.rpc("create_order", {
     p_order_type: payload.orderType,
     p_customer_name: payload.customerName.trim().slice(0, 80),
     p_items: formattedItems,
@@ -113,15 +109,15 @@ export async function createOrder(payload: CreateOrderInput): Promise<{
   });
 
   if (error) {
-    throw new Error(error.message || "Gagal membuat pesanan.");
+    throw new Error(toUserMessage(error));
   }
 
   const res = data as unknown as {
     order_id: string;
     order_number: string;
     tracking_token: string;
-    status: OrderStatus;
-    payment_status: PaymentStatus;
+    status?: OrderStatus;
+    payment_status?: PaymentStatus;
     subtotal: number;
     shipping_fee: number;
     service_fee: number;
@@ -133,15 +129,22 @@ export async function createOrder(payload: CreateOrderInput): Promise<{
     throw new Error("Respons pesanan dari server tidak lengkap.");
   }
 
-  // Save tracking token locally
-  saveTrackingToken(res.tracking_token);
+  const createdAt = new Date().toISOString();
+  saveTrackingOrder({
+    tracking_token: res.tracking_token,
+    order_number: res.order_number,
+    created_at: createdAt,
+  });
+
+  const status: OrderStatus = res.status ?? "PENDING";
+  const paymentStatus: PaymentStatus = res.payment_status ?? "UNPAID";
 
   const orderResult: CreateOrderResult = {
     orderId: res.order_id,
     orderNumber: res.order_number,
     trackingToken: res.tracking_token,
-    status: res.status,
-    paymentStatus: res.payment_status,
+    status,
+    paymentStatus,
     subtotal: Number(res.subtotal || 0),
     shippingFee: Number(res.shipping_fee || 0),
     serviceFee: Number(res.service_fee || 0),
@@ -153,10 +156,10 @@ export async function createOrder(payload: CreateOrderInput): Promise<{
     id: res.order_id,
     orderNumber: res.order_number,
     trackingToken: res.tracking_token,
-    status: res.status,
+    status,
     orderType: payload.orderType,
     paymentMethod: payload.paymentMethod,
-    paymentStatus: res.payment_status,
+    paymentStatus,
     totalAmount: orderResult.totalAmount,
     subtotal: orderResult.subtotal,
     shippingFee: orderResult.shippingFee,
@@ -167,7 +170,7 @@ export async function createOrder(payload: CreateOrderInput): Promise<{
     deliveryArea: payload.deliveryArea,
     notes: payload.notes,
     items: [],
-    createdAt: new Date().toISOString(),
+    createdAt,
   };
 
   return { order, result: orderResult };
@@ -180,7 +183,7 @@ export async function fetchOrderByToken(token: string): Promise<OrderDetailResul
   if (!token) return null;
   const supabase = createClient();
 
-  const { data, error } = await (supabase.rpc as any)("get_order_status", {
+  const { data, error } = await supabase.rpc("get_order_status", {
     p_tracking_token: token.trim(),
   });
 
@@ -230,7 +233,8 @@ export async function fetchOrderByToken(token: string): Promise<OrderDetailResul
       id: string;
       status: OrderStatus;
       notes?: string | null;
-      createdAt: string;
+      created_at?: string;
+      createdAt?: string;
     }>;
   };
 
@@ -284,7 +288,7 @@ export async function fetchOrderByToken(token: string): Promise<OrderDetailResul
       id: h.id,
       status: h.status,
       notes: h.notes,
-      createdAt: (h as any).created_at || (h as any).createdAt || '',
+      createdAt: h.created_at || h.createdAt || "",
     })),
   };
 }
@@ -298,10 +302,10 @@ export async function fetchOrder(tokenOrId: string): Promise<{ order: Order }> {
     return { order: result.order };
   }
 
-  // Fallback to fetch from /api/orders/[id]
   const res = await fetch(`/api/orders/${tokenOrId}`, { cache: "no-store" });
   if (!res.ok) {
-    throw new Error("Pesanan tidak ditemukan.");
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || "Pesanan tidak ditemukan.");
   }
   return res.json();
 }
@@ -314,7 +318,7 @@ export async function fetchOrdersByTokens(tokens: string[]): Promise<Order[]> {
   if (cleanTokens.length === 0) return [];
 
   const supabase = createClient();
-  const { data, error } = await (supabase.rpc as any)("get_orders_by_tokens", {
+  const { data, error } = await supabase.rpc("get_orders_by_tokens", {
     p_tokens: cleanTokens,
   });
 
@@ -374,16 +378,20 @@ export async function fetchOrdersByTokens(tokens: string[]): Promise<Order[]> {
 /**
  * Staff order fetching from /api/orders (or customer tokens if phone passed)
  */
-export async function fetchOrders(phone?: string): Promise<{ orders: Order[] }> {
+export async function fetchOrders(
+  phone?: string,
+  options?: { includeDeleted?: boolean }
+): Promise<{ orders: Order[] }> {
   if (phone) {
     const tokens = getSavedTrackingTokens();
     const orders = await fetchOrdersByTokens(tokens);
     return { orders };
   }
 
-  const response = await fetch("/api/orders", { cache: "no-store" });
+  const qs = options?.includeDeleted ? "?includeDeleted=1" : "";
+  const response = await fetch(`/api/orders${qs}`, { cache: "no-store" });
   if (!response.ok) {
-    const data = await response.json();
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(data.error || "Gagal memuat pesanan.");
   }
   return response.json();
@@ -392,14 +400,17 @@ export async function fetchOrders(phone?: string): Promise<{ orders: Order[] }> 
 /**
  * Updates order (used by staff)
  */
-export async function updateOrder(id: string, payload: UpdateOrderInput): Promise<{ order: Order }> {
+export async function updateOrder(
+  id: string,
+  payload: UpdateOrderInput
+): Promise<{ order: Order }> {
   const response = await fetch(`/api/orders/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    const data = await response.json();
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
     throw new Error(data.error || "Gagal memperbarui pesanan.");
   }
   return response.json();
@@ -411,12 +422,12 @@ export async function updateOrder(id: string, payload: UpdateOrderInput): Promis
  */
 export async function cancelMyOrder(trackingToken: string): Promise<void> {
   const supabase = createClient();
-  const { error } = await (supabase.rpc as any)("cancel_my_order", {
+  const { error } = await supabase.rpc("cancel_my_order", {
     p_tracking_token: trackingToken.trim(),
   });
 
   if (error) {
-    throw new Error(error.message || "Gagal membatalkan pesanan.");
+    throw new Error(toUserMessage(error));
   }
 }
 
@@ -425,7 +436,7 @@ export async function cancelMyOrder(trackingToken: string): Promise<void> {
  */
 export async function resolveTableQr(token: string): Promise<QrSessionResult> {
   const supabase = createClient();
-  const { data, error } = await (supabase.rpc as any)("resolve_qr_session", {
+  const { data, error } = await supabase.rpc("resolve_qr_session", {
     p_token: token.trim(),
   });
 

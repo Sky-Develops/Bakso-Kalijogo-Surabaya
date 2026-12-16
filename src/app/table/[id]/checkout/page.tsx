@@ -2,11 +2,12 @@
 
 import { use, FormEvent, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Banknote, Loader2, QrCode, ShoppingBag } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Banknote, Loader2, QrCode, ShoppingBag } from "lucide-react";
 import { useCartStore } from "@/store/cart-store";
 import { useSettingsStore } from "@/store/settings-store";
 import { createOrder } from "@/lib/order-api";
 import { formatPrice, SERVICE_FEE } from "@/lib/mock-data";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { cn } from "@/lib/utils";
 import { ProductImage } from "@/components/product-image";
 import { toast } from "sonner";
@@ -27,6 +28,7 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
   const subtotal = getSubtotal();
   const serviceFee = settings?.serviceFee ?? SERVICE_FEE;
   const total = subtotal + serviceFee;
+  const isStoreOpen = settings?.websiteConfig?.isOpen ?? true;
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -37,7 +39,7 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
       return;
     }
 
-    if (settings?.websiteConfig && !settings.websiteConfig.isOpen) {
+    if (!isStoreOpen) {
       toast.error("Warung saat ini sedang tutup.");
       return;
     }
@@ -72,10 +74,12 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
       });
 
       clearCart();
-      toast.success("Pesanan meja berhasil dikirim ke dapur!");
+      toast.success(
+        `Pesanan meja #${result.orderNumber} berhasil dikirim (${formatPrice(result.totalAmount)})!`
+      );
       router.push(`/table/${id}/success?orderId=${result.trackingToken}`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal mengirim pesanan.");
+      toast.error(toUserMessage(error));
     } finally {
       setIsSubmitting(false);
     }
@@ -110,6 +114,13 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
           Konfirmasi Pesanan
         </h1>
       </div>
+
+      {!isStoreOpen && (
+        <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-medium text-red-700 dark:border-red-900/40 dark:bg-red-900/20 dark:text-red-300">
+          <AlertTriangle className="h-4 w-4 flex-shrink-0" />
+          <span>Warung saat ini sedang tutup sementara dan belum menerima pesanan.</span>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-4" id="table-checkout-form">
         <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
@@ -154,10 +165,10 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
               </div>
               <div className="flex justify-between text-sm text-neutral-500">
                 <span>Biaya Layanan</span>
-                <span>{formatPrice(SERVICE_FEE)}</span>
+                <span>{formatPrice(serviceFee)}</span>
               </div>
               <div className="flex justify-between border-t border-neutral-100 pt-2 text-base font-bold text-neutral-900 dark:border-neutral-800 dark:text-white">
-                <span>Total Tagihan</span>
+                <span>Estimasi Total</span>
                 <span className="text-[#E85D04]">{formatPrice(total)}</span>
               </div>
             </div>
@@ -232,7 +243,7 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
         <button
           type="submit"
           form="table-checkout-form"
-          disabled={isSubmitting || items.length === 0}
+          disabled={isSubmitting || items.length === 0 || !isStoreOpen}
           className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#2D5016] py-4 font-bold text-white shadow-lg shadow-[#2D5016]/20 transition-all hover:bg-[#2D5016]/90 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {isSubmitting ? (
@@ -240,6 +251,8 @@ export default function TableCheckoutPage({ params }: { params: Promise<{ id: st
               <Loader2 className="h-5 w-5 animate-spin" />
               Mengirim ke Dapur...
             </>
+          ) : !isStoreOpen ? (
+            "Warung sedang tutup"
           ) : (
             "Kirim Pesanan ke Dapur"
           )}

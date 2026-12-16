@@ -18,9 +18,18 @@ import {
 } from "lucide-react";
 import { createOrder, fetchOrders, updateOrder } from "@/lib/order-api";
 import { fetchMenu } from "@/lib/menu-api";
+import { fetchTables } from "@/lib/table-api";
 import { formatPrice } from "@/lib/mock-data";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { useSettingsStore } from "@/store/settings-store";
-import { Order, OrderStatus, OrderType, PaymentMethod, Product } from "@/types";
+import {
+  DiningTable,
+  Order,
+  OrderStatus,
+  OrderType,
+  PaymentMethod,
+  Product,
+} from "@/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -42,22 +51,31 @@ const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; icon: typeof Bankn
   { value: "TRANSFER_BANK", label: "Transfer", icon: CreditCard },
 ];
 
-const ACTIVE_ORDER_STATUSES: OrderStatus[] = ["PENDING", "CONFIRMED", "PREPARING", "DELIVERING"];
+const ACTIVE_ORDER_STATUSES: OrderStatus[] = [
+  "PENDING",
+  "CONFIRMED",
+  "PREPARING",
+  "DELIVERING",
+];
 
 function isSoldOut(product: Product) {
-  return !product.isAvailable || (product.stockQuantity !== undefined && product.stockQuantity <= 0);
+  return (
+    !product.isAvailable ||
+    (product.stockQuantity !== undefined && product.stockQuantity <= 0)
+  );
 }
 
 export default function AdminCashierPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [tables, setTables] = useState<DiningTable[]>([]);
   const [cart, setCart] = useState<CashierItem[]>([]);
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState("ALL");
   const [customerName, setCustomerName] = useState("Pelanggan Kasir");
   const [customerPhone, setCustomerPhone] = useState("0000000000");
-  const [tableNumber, setTableNumber] = useState("");
+  const [tableId, setTableId] = useState("");
   const [orderType, setOrderType] = useState<OrderType>("DINE_IN");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH");
   const [payNow, setPayNow] = useState(true);
@@ -68,11 +86,16 @@ export default function AdminCashierPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [menuResult, orderResult] = await Promise.all([fetchMenu(), fetchOrders()]);
+      const [menuResult, orderResult, tableResult] = await Promise.all([
+        fetchMenu(),
+        fetchOrders(),
+        fetchTables(),
+      ]);
       setProducts(menuResult.products);
       setOrders(orderResult.orders);
+      setTables(tableResult.tables);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal memuat data kasir.");
+      toast.error(toUserMessage(error));
     } finally {
       setLoading(false);
     }
@@ -144,7 +167,7 @@ export default function AdminCashierPage() {
     setCart([]);
     setCustomerName("Pelanggan Kasir");
     setCustomerPhone("0000000000");
-    setTableNumber("");
+    setTableId("");
     setOrderType("DINE_IN");
     setPaymentMethod("CASH");
     setPayNow(true);
@@ -155,8 +178,8 @@ export default function AdminCashierPage() {
       toast.error("Keranjang kasir masih kosong.");
       return;
     }
-    if (orderType === "DINE_IN" && !tableNumber.trim()) {
-      toast.error("Nomor meja wajib diisi untuk makan di tempat.");
+    if (orderType === "DINE_IN" && !tableId.trim()) {
+      toast.error("Meja wajib dipilih untuk makan di tempat.");
       return;
     }
 
@@ -165,18 +188,13 @@ export default function AdminCashierPage() {
       const result = await createOrder({
         customerName: customerName.trim() || "Pelanggan Kasir",
         customerPhone: customerPhone.replace(/\D/g, "") || "0000000000",
-        tableNumber: orderType === "DINE_IN" ? tableNumber.trim() : undefined,
+        tableId: orderType === "DINE_IN" ? tableId.trim() : undefined,
         orderType,
         paymentMethod,
-        shippingFee: 0,
-        serviceFee,
         notes: "Dibuat dari kasir POS",
         items: cart.map((item) => ({
-          productId: item.product.id,
-          productName: item.product.name,
-          productImage: item.product.imageUrl,
+          menuItemId: item.product.id,
           quantity: item.quantity,
-          price: item.product.price,
           notes: item.notes,
         })),
       });
@@ -190,13 +208,20 @@ export default function AdminCashierPage() {
         nextOrder = paid.order;
       }
 
-      setOrders((current) => [nextOrder, ...current.filter((order) => order.id !== nextOrder.id)]);
+      setOrders((current) => [
+        nextOrder,
+        ...current.filter((order) => order.id !== nextOrder.id),
+      ]);
       resetTransaction();
       setIsCartOpen(false);
-      toast.success(payNow ? "Transaksi kasir selesai dan dibayar." : "Pesanan berhasil dibuat.");
+      toast.success(
+        payNow
+          ? `Transaksi kasir selesai (${formatPrice(nextOrder.totalAmount)}).`
+          : `Pesanan berhasil dibuat (${formatPrice(nextOrder.totalAmount)}).`
+      );
       void loadData();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal memproses transaksi.");
+      toast.error(toUserMessage(error));
     } finally {
       setSaving(false);
     }
@@ -213,13 +238,18 @@ export default function AdminCashierPage() {
       );
       toast.success("Pembayaran pesanan diterima.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal menerima pembayaran.");
+      toast.error(toUserMessage(error));
     }
   };
 
   return (
     <div className="grid h-[calc(100vh-6rem)] min-h-0 gap-4 lg:grid-cols-[1fr_380px] pb-[4.5rem] lg:pb-0">
-      <div className={cn("flex min-h-0 flex-col gap-4", orderType === "ONLINE" ? "hidden lg:flex" : "")}>
+      <div
+        className={cn(
+          "flex min-h-0 flex-col gap-4",
+          orderType === "ONLINE" ? "hidden lg:flex" : ""
+        )}
+      >
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <div>
             <h1 className="text-2xl font-bold tracking-tight">Kasir POS</h1>
@@ -287,8 +317,15 @@ export default function AdminCashierPage() {
                       <Plus className="h-4 w-4 flex-shrink-0 text-[#2D5016]" />
                     </div>
                     <div className="mt-3 flex items-center justify-between gap-2">
-                      <p className="text-sm font-extrabold text-[#2D5016]">{formatPrice(product.price)}</p>
-                      <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-bold", soldOut ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700")}>
+                      <p className="text-sm font-extrabold text-[#2D5016]">
+                        {formatPrice(product.price)}
+                      </p>
+                      <span
+                        className={cn(
+                          "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                          soldOut ? "bg-red-100 text-red-700" : "bg-emerald-100 text-emerald-700"
+                        )}
+                      >
                         {soldOut ? "Habis" : `Stok ${product.stockQuantity ?? "-"}`}
                       </span>
                     </div>
@@ -302,16 +339,26 @@ export default function AdminCashierPage() {
         <section className="max-h-56 overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-950">
           <div className="mb-3 flex items-center justify-between">
             <p className="text-sm font-bold text-neutral-900 dark:text-white">Pesanan Aktif</p>
-            <button onClick={() => void loadData()} className="text-xs font-semibold text-[#2D5016]">Refresh</button>
+            <button onClick={() => void loadData()} className="text-xs font-semibold text-[#2D5016]">
+              Refresh
+            </button>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             {activeOrders.map((order) => (
-              <div key={order.id} className="rounded-xl border border-neutral-200 p-3 text-sm dark:border-neutral-800">
+              <div
+                key={order.id}
+                className="rounded-xl border border-neutral-200 p-3 text-sm dark:border-neutral-800"
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="font-bold text-neutral-900 dark:text-white">{order.orderNumber}</p>
+                    <p className="font-bold text-neutral-900 dark:text-white">
+                      {order.orderNumber}
+                    </p>
                     <p className="text-xs text-neutral-500">
-                      {order.orderType === "DINE_IN" ? `Meja ${order.tableNumber ?? "-"}` : order.orderType} - {order.customerName}
+                      {order.orderType === "DINE_IN"
+                        ? `Meja ${order.tableNumber ?? "-"}`
+                        : order.orderType}{" "}
+                      - {order.customerName}
                     </p>
                   </div>
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700">
@@ -321,7 +368,10 @@ export default function AdminCashierPage() {
                 <div className="mt-2 flex items-center justify-between">
                   <p className="font-bold text-[#2D5016]">{formatPrice(order.totalAmount)}</p>
                   {order.paymentStatus !== "PAID" && (
-                    <button onClick={() => void markPaid(order)} className="rounded-lg bg-[#2D5016] px-3 py-1.5 text-xs font-bold text-white">
+                    <button
+                      onClick={() => void markPaid(order)}
+                      className="rounded-lg bg-[#2D5016] px-3 py-1.5 text-xs font-bold text-white"
+                    >
                       Terima Bayar
                     </button>
                   )}
@@ -329,7 +379,9 @@ export default function AdminCashierPage() {
               </div>
             ))}
             {activeOrders.length === 0 && (
-              <p className="py-4 text-center text-sm text-neutral-400 md:col-span-2">Belum ada pesanan aktif.</p>
+              <p className="py-4 text-center text-sm text-neutral-400 md:col-span-2">
+                Belum ada pesanan aktif.
+              </p>
             )}
           </div>
         </section>
@@ -342,8 +394,8 @@ export default function AdminCashierPage() {
           orderType === "ONLINE"
             ? "flex rounded-2xl border border-neutral-200 dark:border-neutral-800"
             : isCartOpen
-              ? "fixed inset-0 z-[60] m-0 border-none rounded-none"
-              : "hidden lg:flex"
+            ? "fixed inset-0 z-[60] m-0 border-none rounded-none"
+            : "hidden lg:flex"
         )}
       >
         <div className="flex items-center justify-between border-b border-neutral-100 p-4 dark:border-neutral-800">
@@ -352,7 +404,10 @@ export default function AdminCashierPage() {
             <p className="font-bold text-neutral-900 dark:text-white">Transaksi Baru</p>
           </div>
           {orderType !== "ONLINE" && (
-            <button className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 lg:hidden dark:hover:bg-neutral-800 dark:hover:text-neutral-300" onClick={() => setIsCartOpen(false)}>
+            <button
+              className="rounded-full p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 lg:hidden dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
+              onClick={() => setIsCartOpen(false)}
+            >
               <X className="h-5 w-5" />
             </button>
           )}
@@ -390,38 +445,67 @@ export default function AdminCashierPage() {
               placeholder="No. HP pelanggan"
             />
             {orderType === "DINE_IN" && (
-              <input
-                value={tableNumber}
-                onChange={(event) => setTableNumber(event.target.value)}
+              <select
+                value={tableId}
+                onChange={(event) => setTableId(event.target.value)}
+                aria-label="Pilih meja"
                 className="rounded-xl border border-neutral-300 bg-neutral-50 px-4 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
-                placeholder="Nomor meja"
-              />
+              >
+                <option value="">Pilih Meja</option>
+                {tables.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    Meja {t.number} (
+                    {t.status === "AVAILABLE"
+                      ? "Tersedia"
+                      : t.status === "OCCUPIED"
+                      ? "Terisi"
+                      : "Reservasi"}
+                    )
+                  </option>
+                ))}
+              </select>
             )}
           </div>
 
           <div className="mt-4 space-y-2">
             {cart.map((item) => (
-              <div key={item.product.id} className="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+              <div
+                key={item.product.id}
+                className="rounded-xl border border-neutral-200 p-3 dark:border-neutral-800"
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="line-clamp-2 text-sm font-bold text-neutral-900 dark:text-white">{item.product.name}</p>
+                    <p className="line-clamp-2 text-sm font-bold text-neutral-900 dark:text-white">
+                      {item.product.name}
+                    </p>
                     <p className="text-xs text-neutral-500">{formatPrice(item.product.price)}</p>
                   </div>
-                  <button onClick={() => updateQuantity(item.product.id, 0)} className="text-red-500">
+                  <button
+                    onClick={() => updateQuantity(item.product.id, 0)}
+                    className="text-red-500"
+                  >
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
                 <div className="mt-3 flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <button onClick={() => updateQuantity(item.product.id, item.quantity - 1)} className="flex h-7 w-7 items-center justify-center rounded-full border border-neutral-200 dark:border-neutral-800">
+                    <button
+                      onClick={() => updateQuantity(item.product.id, item.quantity - 1)}
+                      className="flex h-7 w-7 items-center justify-center rounded-full border border-neutral-200 dark:border-neutral-800"
+                    >
                       <Minus className="h-3 w-3" />
                     </button>
                     <span className="w-6 text-center text-sm font-bold">{item.quantity}</span>
-                    <button onClick={() => updateQuantity(item.product.id, item.quantity + 1)} className="flex h-7 w-7 items-center justify-center rounded-full bg-[#2D5016] text-white">
+                    <button
+                      onClick={() => updateQuantity(item.product.id, item.quantity + 1)}
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-[#2D5016] text-white"
+                    >
                       <Plus className="h-3 w-3" />
                     </button>
                   </div>
-                  <p className="text-sm font-bold text-[#2D5016]">{formatPrice(item.product.price * item.quantity)}</p>
+                  <p className="text-sm font-bold text-[#2D5016]">
+                    {formatPrice(item.product.price * item.quantity)}
+                  </p>
                 </div>
               </div>
             ))}
@@ -457,8 +541,15 @@ export default function AdminCashierPage() {
           </div>
 
           <label className="mb-3 flex items-center justify-between rounded-xl bg-neutral-50 p-3 text-sm dark:bg-neutral-900">
-            <span className="font-semibold text-neutral-700 dark:text-neutral-300">Langsung lunas</span>
-            <input type="checkbox" checked={payNow} onChange={(event) => setPayNow(event.target.checked)} className="h-5 w-5 accent-[#2D5016]" />
+            <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+              Langsung lunas
+            </span>
+            <input
+              type="checkbox"
+              checked={payNow}
+              onChange={(event) => setPayNow(event.target.checked)}
+              className="h-5 w-5 accent-[#2D5016]"
+            />
           </label>
 
           <div className="space-y-1 border-t border-neutral-100 pt-3 text-sm dark:border-neutral-800">
@@ -467,11 +558,11 @@ export default function AdminCashierPage() {
               <span>{formatPrice(subtotal)}</span>
             </div>
             <div className="flex justify-between text-neutral-500">
-              <span>Biaya layanan</span>
+              <span>Estimasi Biaya Layanan</span>
               <span>{formatPrice(serviceFee)}</span>
             </div>
             <div className="flex justify-between text-lg font-extrabold text-neutral-900 dark:text-white">
-              <span>Total</span>
+              <span>Estimasi Total</span>
               <span className="text-[#2D5016]">{formatPrice(total)}</span>
             </div>
           </div>
@@ -482,7 +573,11 @@ export default function AdminCashierPage() {
               disabled={saving || cart.length === 0}
               className="flex items-center justify-center gap-2 rounded-xl bg-[#2D5016] px-4 py-3 text-sm font-bold text-white transition-all hover:bg-[#2D5016]/90 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4" />
+              )}
               Proses
             </button>
             <button

@@ -3,6 +3,8 @@
 import { useState, useEffect } from "react";
 import { Save, User, Mail, Phone, AtSign, KeyRound, Plus, Check, X, Eye, EyeOff } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { normalizeRole, Role } from "@/lib/permissions";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { toast } from "sonner";
 
 // Validasi username: huruf kapital (A-Z), angka (0-9), karakter @ dan . saja, tanpa spasi
@@ -47,7 +49,7 @@ export function AdminProfileTab() {
   const [newRole, setNewRole] = useState<"ADMIN" | "KASIR" | "DAPUR">("ADMIN");
   const [newUsernameError, setNewUsernameError] = useState("");
   const [creatingAccount, setCreatingAccount] = useState(false);
-  const [currentRole, setCurrentRole] = useState<string>("ADMIN");
+  const [currentRole, setCurrentRole] = useState<Role>("ADMIN");
   
   // Google link state
   const [isGoogleLinked, setIsGoogleLinked] = useState(false);
@@ -65,7 +67,8 @@ export function AdminProfileTab() {
           .eq("id", user.id)
           .single();
         if (data) {
-          if (data.role) setCurrentRole(data.role);
+          const normalized = normalizeRole(data.role);
+          if (normalized) setCurrentRole(normalized);
           setProfile({
             fullName: data.full_name || "",
             phone: data.phone || "",
@@ -129,7 +132,7 @@ export function AdminProfileTab() {
 
       toast.success("Profil admin berhasil diperbarui!");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Gagal memperbarui profil");
+      toast.error(toUserMessage(err, currentRole));
     } finally {
       setSaving(false);
     }

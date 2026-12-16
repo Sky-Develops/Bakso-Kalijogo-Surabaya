@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapOrder, RawOrder } from "@/lib/order-mapper";
 import { createClient } from "@/utils/supabase/server";
+import type { Database } from "@/types/database";
 
 const ORDER_SELECT = `
   *,
@@ -230,7 +231,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     );
   }
 
-  const updates: Record<string, string | null> = {};
+  const updates: Database["public"]["Tables"]["orders"]["Update"] = {};
   if (parsed.data.status) updates.status = parsed.data.status;
   if (parsed.data.paymentStatus) updates.payment_status = parsed.data.paymentStatus;
   if ("driverName" in parsed.data) updates.driver_name = parsed.data.driverName ?? null;

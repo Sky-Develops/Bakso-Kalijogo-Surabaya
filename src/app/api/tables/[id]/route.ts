@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapDiningTable, RawDiningTable } from "@/lib/table-mapper";
 import { createClient } from "@/utils/supabase/server";
+import type { Database } from "@/types/database";
 
 const tableUpdateSchema = z.object({
   number: z.number().int().positive().optional(),
@@ -43,7 +44,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     );
   }
 
-  const updates: Record<string, number | string> = {};
+  const updates: Database["public"]["Tables"]["dining_tables"]["Update"] = {};
   if (parsed.data.number !== undefined) updates.number = parsed.data.number;
   if (parsed.data.capacity !== undefined) updates.capacity = parsed.data.capacity;
   if (parsed.data.status !== undefined) updates.status = parsed.data.status;

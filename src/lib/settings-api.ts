@@ -1,5 +1,7 @@
 import { StoreSettings } from "@/types";
 import { createClient } from "@/utils/supabase/client";
+import { PermissionError, toUserMessage } from "./supabase-errors";
+import type { Json } from "@/types/database";
 
 type StoreSettingsRow = {
   id: number;
@@ -8,9 +10,9 @@ type StoreSettingsRow = {
   address: string;
   service_fee: number | string;
   delivery_fee_default: number | string;
-  print_template: StoreSettings["printTemplate"];
-  website_config: StoreSettings["websiteConfig"];
-  payment_config?: StoreSettings["paymentConfig"];
+  print_template: Json;
+  website_config: Json;
+  payment_config?: Json | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -42,9 +44,18 @@ function mapToStoreSettings(row: StoreSettingsRow): StoreSettings {
     address: row.address,
     serviceFee: Number(row.service_fee),
     deliveryFeeDefault: Number(row.delivery_fee_default),
-    printTemplate: row.print_template,
-    websiteConfig: { ...DEFAULT_WEBSITE_CONFIG, ...row.website_config },
-    paymentConfig: { ...DEFAULT_PAYMENT_CONFIG, ...row.payment_config },
+    printTemplate: {
+      ...DEFAULT_PRINT_TEMPLATE,
+      ...((row.print_template as Partial<StoreSettings["printTemplate"]> | null) ?? {}),
+    },
+    websiteConfig: {
+      ...DEFAULT_WEBSITE_CONFIG,
+      ...((row.website_config as Partial<StoreSettings["websiteConfig"]> | null) ?? {}),
+    },
+    paymentConfig: {
+      ...DEFAULT_PAYMENT_CONFIG,
+      ...((row.payment_config as Partial<StoreSettings["paymentConfig"]> | null) ?? {}),
+    },
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -100,10 +111,23 @@ export async function fetchStoreSettings(): Promise<StoreSettings> {
   return mapToStoreSettings(data);
 }
 
-export async function updateStoreSettings(payload: Partial<StoreSettings>): Promise<StoreSettings> {
+export async function updateStoreSettings(
+  payload: Partial<StoreSettings>
+): Promise<StoreSettings> {
   const supabase = createClient();
-  
-  const updateData: Record<string, unknown> = {
+
+  const updateData: {
+    id: number;
+    updated_at: string;
+    restaurant_name?: string;
+    whatsapp_number?: string;
+    address?: string;
+    service_fee?: number;
+    delivery_fee_default?: number;
+    print_template?: Json;
+    website_config?: Json;
+    payment_config?: Json;
+  } = {
     id: payload.id ?? 1,
     updated_at: new Date().toISOString(),
   };
@@ -111,20 +135,29 @@ export async function updateStoreSettings(payload: Partial<StoreSettings>): Prom
   if (payload.whatsappNumber !== undefined) updateData.whatsapp_number = payload.whatsappNumber;
   if (payload.address !== undefined) updateData.address = payload.address;
   if (payload.serviceFee !== undefined) updateData.service_fee = payload.serviceFee;
-  if (payload.deliveryFeeDefault !== undefined) updateData.delivery_fee_default = payload.deliveryFeeDefault;
-  if (payload.printTemplate !== undefined) updateData.print_template = payload.printTemplate;
-  if (payload.websiteConfig !== undefined) updateData.website_config = payload.websiteConfig;
-  if (payload.paymentConfig !== undefined) updateData.payment_config = payload.paymentConfig;
+  if (payload.deliveryFeeDefault !== undefined)
+    updateData.delivery_fee_default = payload.deliveryFeeDefault;
+  if (payload.printTemplate !== undefined)
+    updateData.print_template = payload.printTemplate as unknown as Json;
+  if (payload.websiteConfig !== undefined)
+    updateData.website_config = payload.websiteConfig as unknown as Json;
+  if (payload.paymentConfig !== undefined)
+    updateData.payment_config = payload.paymentConfig as unknown as Json;
 
   const { data, error } = await supabase
     .from("store_settings")
-    .upsert(updateData)
+    .update(updateData)
+    .eq("id", updateData.id)
     .select()
-    .single();
+    .maybeSingle();
 
-  if (error || !data) {
-    throw new Error(error?.message || "Failed to update settings");
+  if (error) {
+    throw new Error(toUserMessage(error));
   }
 
-  return mapToStoreSettings(data);
+  if (!data) {
+    throw new PermissionError(null, "Data tidak ditemukan atau kamu tidak punya izin mengubahnya.");
+  }
+
+  return mapToStoreSettings(data as StoreSettingsRow);
 }

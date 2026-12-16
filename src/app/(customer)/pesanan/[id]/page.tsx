@@ -15,6 +15,7 @@ import { toWhatsAppUrl } from "@/lib/delivery";
 import { formatPrice, formatDate, ORDER_STATUS_MAP } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { ProductImage } from "@/components/product-image";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { toast } from "sonner";
 
 const PAYMENT_LABEL: Record<string, string> = {
@@ -87,7 +88,7 @@ export default function OrderSuccessPage({
       void loadOrder();
     };
 
-    pollingRef.current = setInterval(poll, 8000);
+    pollingRef.current = setInterval(poll, 5000);
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -113,8 +114,7 @@ export default function OrderSuccessPage({
       toast.success("Pesanan berhasil dibatalkan.");
       await loadOrder();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal membatalkan pesanan.";
-      toast.error(msg);
+      toast.error(toUserMessage(err));
     } finally {
       setIsCancelling(false);
     }

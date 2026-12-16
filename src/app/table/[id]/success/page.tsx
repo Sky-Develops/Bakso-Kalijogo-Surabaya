@@ -53,7 +53,7 @@ function TableSuccessContent({ tableId }: { tableId: string }) {
       void loadOrder();
     };
 
-    pollingRef.current = setInterval(poll, 8000);
+    pollingRef.current = setInterval(poll, 5000);
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {

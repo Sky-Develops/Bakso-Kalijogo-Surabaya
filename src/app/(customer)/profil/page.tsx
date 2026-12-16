@@ -14,7 +14,11 @@ import {
   User as UserIcon,
 } from "lucide-react";
 import { fetchOrdersByTokens } from "@/lib/order-api";
-import { getSavedTrackingTokens, CUSTOMER_PHONE_KEY } from "@/lib/tracking-tokens";
+import {
+  clearSavedOrders,
+  getSavedTrackingTokens,
+  CUSTOMER_PHONE_KEY,
+} from "@/lib/tracking-tokens";
 import { formatPrice } from "@/lib/mock-data";
 import { Separator } from "@/components/ui/separator";
 import { Order } from "@/types";
@@ -58,7 +62,7 @@ export default function ProfilPage() {
     );
     if (!confirmed) return;
 
-    window.localStorage.removeItem("bakso_tracking_tokens");
+    clearSavedOrders();
     window.localStorage.removeItem(CUSTOMER_PHONE_KEY);
     window.sessionStorage.removeItem("bakso_qr_token");
     setOrders([]);
