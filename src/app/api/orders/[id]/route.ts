@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapOrder, RawOrder } from "@/lib/order-mapper";
 import { createClient } from "@/utils/supabase/server";
+import { ALL_ADMIN_ROLES, can, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 import type { Database } from "@/types/database";
 
 const ORDER_SELECT = `
@@ -27,6 +29,8 @@ const updateOrderSchema = z.object({
   paymentStatus: z.enum(["UNPAID", "PAID", "REFUNDED"]).optional(),
   driverName: z.string().nullable().optional(),
   driverPhone: z.string().nullable().optional(),
+  deliveryProofPath: z.string().nullable().optional(),
+  deletedAt: z.string().nullable().optional(),
   cancel: z.boolean().optional(),
   trackingToken: z.string().optional(),
 });
@@ -43,20 +47,19 @@ export async function GET(_request: Request, { params }: RouteContext) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // If user is logged in staff
   if (user) {
     const { data: profile } = await supabase
       .from("profiles")
       .select("role, is_active")
       .eq("id", user.id)
-      .single();
+      .maybeSingle();
 
     if (profile?.is_active) {
       const { data, error } = await supabase
         .from("orders")
         .select(ORDER_SELECT)
         .eq("id", id)
-        .single();
+        .maybeSingle();
 
       if (!error && data) {
         return NextResponse.json({ order: mapOrder(data as RawOrder) });
@@ -64,7 +67,6 @@ export async function GET(_request: Request, { params }: RouteContext) {
     }
   }
 
-  // If anon or token provided: resolve via get_order_status RPC
   const { data: rpcData, error: rpcError } = await supabase.rpc("get_order_status", {
     p_tracking_token: id,
   });
@@ -177,109 +179,185 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     });
 
     if (cancelError) {
-      return NextResponse.json({ error: cancelError.message }, { status: 400 });
+      return NextResponse.json({ error: toUserMessage(cancelError) }, { status: 400 });
     }
 
     return NextResponse.json({ success: true, message: "Pesanan berhasil dibatalkan." });
   }
 
   // Jalur 2: Update oleh staf (wajib login & profile aktif)
-  if (!user) {
-    return NextResponse.json(
-      { error: "Login staf dibutuhkan untuk aksi ini." },
-      { status: 401 }
-    );
-  }
+  const { profile, error: authError, status: authStatus } = await requireAdminRole(
+    ALL_ADMIN_ROLES,
+    "orders"
+  );
 
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role, is_active")
-    .eq("id", user.id)
-    .single();
-
-  if (profileError || !profile || !profile.is_active) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Akun belum diaktifkan oleh admin." },
-      { status: 403 }
+      { error: authError || "Login staf dibutuhkan untuk aksi ini." },
+      { status: authStatus || 403 }
     );
   }
 
   const userRole = profile.role;
 
-  // Role matrix checking:
-  // DAPUR: Hanya boleh ubah status ke PREPARING, DELIVERING, DELIVERED. Tidak boleh sentuh payment atau cancel.
+  // DAPUR: hanya boleh ubah status ke PREPARING, DELIVERING, DELIVERED
   if (userRole === "DAPUR") {
-    if (parsed.data.paymentStatus) {
+    if (
+      parsed.data.paymentStatus ||
+      "driverName" in parsed.data ||
+      "driverPhone" in parsed.data ||
+      "deletedAt" in parsed.data ||
+      "deliveryProofPath" in parsed.data
+    ) {
       return NextResponse.json(
-        { error: "Dapur tidak memiliki hak akses untuk mengubah pembayaran." },
+        { error: `Kamu tidak punya izin untuk aksi ini (role: ${userRole}).` },
         { status: 403 }
       );
     }
-    if (parsed.data.status && !["PREPARING", "DELIVERING", "DELIVERED"].includes(parsed.data.status)) {
+    if (
+      parsed.data.status &&
+      !["PREPARING", "DELIVERING", "DELIVERED"].includes(parsed.data.status)
+    ) {
       return NextResponse.json(
-        { error: "Dapur hanya dapat mengubah status ke PREPARING, DELIVERING, atau DELIVERED." },
+        {
+          error:
+            "Dapur hanya dapat mengubah status ke PREPARING, DELIVERING, atau DELIVERED.",
+        },
         { status: 403 }
       );
     }
   }
 
-  // Pembayaran hanya boleh diubah oleh KASIR, ADMIN, atau OWNER
-  if (parsed.data.paymentStatus && !["KASIR", "ADMIN", "OWNER"].includes(userRole)) {
+  if (parsed.data.paymentStatus && !can(userRole, "orders.edit_payment")) {
     return NextResponse.json(
-      { error: "Anda tidak memiliki hak akses untuk mengubah status pembayaran." },
+      { error: `Kamu tidak punya izin untuk aksi ini (role: ${userRole}).` },
       { status: 403 }
     );
   }
 
+  if ("deliveryProofPath" in parsed.data && !can(userRole, "orders.delivery_proof")) {
+    return NextResponse.json(
+      { error: `Kamu tidak punya izin untuk aksi ini (role: ${userRole}).` },
+      { status: 403 }
+    );
+  }
+
+  if ("deletedAt" in parsed.data) {
+    if (!can(userRole, "orders.delete")) {
+      return NextResponse.json(
+        { error: `Kamu tidak punya izin untuk aksi ini (role: ${userRole}).` },
+        { status: 403 }
+      );
+    }
+
+    if (parsed.data.deletedAt !== null) {
+      const { data: existingOrder, error: existingErr } = await supabase
+        .from("orders")
+        .select("id, status, payment_status")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (existingErr) {
+        return NextResponse.json(
+          { error: toUserMessage(existingErr, userRole) },
+          { status: 500 }
+        );
+      }
+      if (!existingOrder) {
+        return NextResponse.json({ error: "Pesanan tidak ditemukan." }, { status: 404 });
+      }
+      if (!["CANCELLED", "DELIVERED"].includes(existingOrder.status)) {
+        return NextResponse.json(
+          {
+            error:
+              "Hanya pesanan berstatus Selesai atau Dibatalkan yang dapat dihapus.",
+          },
+          { status: 400 }
+        );
+      }
+      if (existingOrder.payment_status === "PAID" && userRole !== "OWNER") {
+        return NextResponse.json(
+          {
+            error: `Pesanan sudah dibayar hanya dapat dihapus oleh OWNER (role: ${userRole}).`,
+          },
+          { status: 403 }
+        );
+      }
+    }
+  }
+
   const updates: Database["public"]["Tables"]["orders"]["Update"] = {};
-  if (parsed.data.status) updates.status = parsed.data.status;
+  if (parsed.data.status) {
+    updates.status = parsed.data.status;
+    if (parsed.data.status === "DELIVERED") {
+      updates.delivered_at = new Date().toISOString();
+      updates.delivered_by = profile.id;
+    }
+  }
   if (parsed.data.paymentStatus) updates.payment_status = parsed.data.paymentStatus;
   if ("driverName" in parsed.data) updates.driver_name = parsed.data.driverName ?? null;
   if ("driverPhone" in parsed.data) updates.driver_phone = parsed.data.driverPhone ?? null;
+  if ("deliveryProofPath" in parsed.data) {
+    updates.delivery_proof_path = parsed.data.deliveryProofPath ?? null;
+  }
+  if ("deletedAt" in parsed.data) {
+    updates.deleted_at = parsed.data.deletedAt ?? null;
+    updates.deleted_by = parsed.data.deletedAt ? profile.id : null;
+  }
 
   if (Object.keys(updates).length === 0) {
     return NextResponse.json({ error: "Tidak ada data yang diperbarui." }, { status: 400 });
   }
 
-  const { error: updateError } = await supabase
+  const { data: updatedOrder, error: updateError } = await supabase
     .from("orders")
     .update(updates)
-    .eq("id", id);
+    .eq("id", id)
+    .select(ORDER_SELECT)
+    .maybeSingle();
 
   if (updateError) {
+    const statusCode =
+      updateError.code === "42501"
+        ? 403
+        : updateError.code === "P0001"
+        ? 400
+        : 500;
     return NextResponse.json(
-      { error: updateError.code === "42501" ? "Anda tidak punya akses untuk aksi ini." : updateError.message },
-      { status: 500 }
+      { error: toUserMessage(updateError, userRole) },
+      { status: statusCode }
     );
   }
 
-  // Sinkronisasi status payment jika diubah
+  if (!updatedOrder) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(userRole), userRole) },
+      { status: 403 }
+    );
+  }
+
   if (parsed.data.paymentStatus) {
-    const { error: payError } = await supabase
+    const { data: updatedPayment, error: payError } = await supabase
       .from("payments")
       .update({
         status: parsed.data.paymentStatus,
-        paid_at: parsed.data.paymentStatus === "PAID" ? new Date().toISOString() : null,
+        paid_at:
+          parsed.data.paymentStatus === "PAID" ? new Date().toISOString() : null,
       })
-      .eq("order_id", id);
+      .eq("order_id", id)
+      .select("id")
+      .maybeSingle();
 
     if (payError) {
       return NextResponse.json(
-        { error: `Gagal memperbarui tabel pembayaran: ${payError.message}` },
-        { status: 500 }
+        { error: toUserMessage(payError, userRole) },
+        { status: payError.code === "42501" ? 403 : 500 }
       );
+    }
+    if (!updatedPayment) {
+      // Non-fatal if payment row was not initialized yet, but log-safe
     }
   }
 
-  const { data, error } = await supabase
-    .from("orders")
-    .select(ORDER_SELECT)
-    .eq("id", id)
-    .single();
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json({ order: mapOrder(data as RawOrder) });
+  return NextResponse.json({ order: mapOrder(updatedOrder as RawOrder) });
 }

@@ -1,8 +1,22 @@
+"use client";
+
 import { CreditCard, QrCode, Save, Wallet } from "lucide-react";
 import { useState, useEffect } from "react";
 import { StoreSettings } from "@/types";
+import { ImageUploadField } from "@/components/image-upload-field";
+import { useAdminRole } from "@/hooks/use-admin-role";
+import { can } from "@/lib/permissions";
 
-const BANK_OPTIONS = ["BCA", "BRI", "BNI", "Mandiri", "BSI", "CIMB Niaga", "Permata", "Danamon"];
+const BANK_OPTIONS = [
+  "BCA",
+  "BRI",
+  "BNI",
+  "Mandiri",
+  "BSI",
+  "CIMB Niaga",
+  "Permata",
+  "Danamon",
+];
 
 type PaymentSettingsTabProps = {
   settings: StoreSettings | null;
@@ -37,15 +51,23 @@ function ToggleRow({
   );
 }
 
-export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSettingsTabProps) {
+export function PaymentSettingsTab({
+  settings,
+  onSave,
+  isLoading,
+}: PaymentSettingsTabProps) {
+  const { role } = useAdminRole();
+  const canEdit = can(role, "settings");
   const payment = settings?.paymentConfig;
+
   const [formData, setFormData] = useState({
     cashEnabled: payment?.cashEnabled ?? true,
     transferEnabled: payment?.transferEnabled ?? true,
     qrisEnabled: payment?.qrisEnabled ?? true,
     bankName: payment?.bankName || "BCA",
     bankAccountNumber: payment?.bankAccountNumber || "",
-    bankAccountHolder: payment?.bankAccountHolder || settings?.restaurantName || "Bakso Kalijogo",
+    bankAccountHolder:
+      payment?.bankAccountHolder || settings?.restaurantName || "Bakso Kalijogo",
     qrisImageUrl: payment?.qrisImageUrl || "",
   });
 
@@ -58,7 +80,8 @@ export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSetti
         qrisEnabled: p?.qrisEnabled ?? true,
         bankName: p?.bankName || "BCA",
         bankAccountNumber: p?.bankAccountNumber || "",
-        bankAccountHolder: p?.bankAccountHolder || settings.restaurantName || "Bakso Kalijogo",
+        bankAccountHolder:
+          p?.bankAccountHolder || settings.restaurantName || "Bakso Kalijogo",
         qrisImageUrl: p?.qrisImageUrl || "",
       });
     }
@@ -66,16 +89,6 @@ export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSetti
 
   const updateField = (name: keyof typeof formData, value: string | boolean) => {
     setFormData((current) => ({ ...current, [name]: value }));
-  };
-
-  const handleQrisUpload = (file?: File) => {
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      updateField("qrisImageUrl", String(reader.result || ""));
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleSave = () => {
@@ -89,7 +102,9 @@ export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSetti
           <h2 className="flex items-center gap-2 text-lg font-bold text-neutral-900 dark:text-white">
             <Wallet className="h-5 w-5" /> Pengaturan Pembayaran
           </h2>
-          <p className="text-sm text-neutral-500">Aktifkan metode pembayaran yang tersedia untuk pelanggan.</p>
+          <p className="text-sm text-neutral-500">
+            Aktifkan metode pembayaran yang tersedia untuk pelanggan.
+          </p>
         </div>
 
         <div className="mt-6 space-y-3">
@@ -117,23 +132,31 @@ export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSetti
           <div className="mt-6 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
             <div className="mb-4 flex items-center gap-2">
               <CreditCard className="h-4 w-4 text-[#2D5016]" />
-              <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">Transfer Bank</p>
+              <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
+                Transfer Bank
+              </p>
             </div>
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
-                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">Bank</label>
+                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+                  Bank
+                </label>
                 <select
                   value={formData.bankName}
                   onChange={(event) => updateField("bankName", event.target.value)}
                   className="w-full rounded-xl border border-neutral-300 bg-neutral-50 px-4 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
                 >
                   {BANK_OPTIONS.map((bank) => (
-                    <option key={bank} value={bank}>{bank}</option>
+                    <option key={bank} value={bank}>
+                      {bank}
+                    </option>
                   ))}
                 </select>
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">Nomor Rekening</label>
+                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+                  Nomor Rekening
+                </label>
                 <input
                   value={formData.bankAccountNumber}
                   onChange={(event) => updateField("bankAccountNumber", event.target.value)}
@@ -142,7 +165,9 @@ export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSetti
                 />
               </div>
               <div className="space-y-1.5 md:col-span-2">
-                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">Nama Pemilik Rekening</label>
+                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+                  Nama Pemilik Rekening
+                </label>
                 <input
                   value={formData.bankAccountHolder}
                   onChange={(event) => updateField("bankAccountHolder", event.target.value)}
@@ -160,40 +185,24 @@ export function PaymentSettingsTab({ settings, onSave, isLoading }: PaymentSetti
               <QrCode className="h-4 w-4 text-[#2D5016]" />
               <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">QRIS</p>
             </div>
-            <div className="flex gap-3">
-              <div className="flex h-24 w-24 flex-shrink-0 items-center justify-center overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900">
-                {formData.qrisImageUrl ? (
-                  <>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={formData.qrisImageUrl} alt="QRIS" className="h-full w-full object-contain" />
-                  </>
-                ) : (
-                  <QrCode className="h-8 w-8 text-neutral-400" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">URL Gambar QRIS</label>
-                <input
-                  type="url"
-                  value={formData.qrisImageUrl}
-                  onChange={(event) => updateField("qrisImageUrl", event.target.value)}
-                  className="w-full rounded-xl border border-neutral-300 bg-neutral-50 px-4 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
-                  placeholder="https://.../qris.jpg"
-                />
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(event) => handleQrisUpload(event.target.files?.[0])}
-                  className="w-full text-xs text-neutral-500 file:mr-3 file:rounded-lg file:border-0 file:bg-[#2D5016] file:px-3 file:py-2 file:text-xs file:font-bold file:text-white"
-                />
-                <p className="text-xs text-neutral-500">Gunakan link gambar PNG, JPG, JPEG, atau format gambar lain yang bisa dibuka browser.</p>
-              </div>
-            </div>
+            <ImageUploadField
+              label="Gambar QRIS"
+              value={formData.qrisImageUrl}
+              onChange={(url) => updateField("qrisImageUrl", url)}
+              bucket="store-assets"
+              placeholder="https://.../qris.webp"
+              helperText="Upload gambar QRIS ke bucket store-assets (maksimal 5 MB)."
+              canUpload={canEdit}
+              role={role}
+              maxDimension={1200}
+              previewClassName="h-20 w-20 object-contain"
+            />
           </div>
         )}
 
         <div className="mt-6 flex justify-end border-t border-neutral-100 pt-4 dark:border-neutral-800">
           <button
+            type="button"
             onClick={handleSave}
             disabled={isLoading || !settings}
             className="flex items-center justify-center gap-2 rounded-xl bg-[#2D5016] px-8 py-3 font-bold text-white transition-all hover:bg-[#2D5016]/90 disabled:cursor-not-allowed disabled:opacity-70"

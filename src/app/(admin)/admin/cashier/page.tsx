@@ -10,12 +10,12 @@ import {
   Plus,
   QrCode,
   ReceiptText,
-  Search,
   ShoppingCart,
   X,
   Trash2,
   Utensils,
 } from "lucide-react";
+import { SearchInput } from "@/components/search-input";
 import { createOrder, fetchOrders, updateOrder } from "@/lib/order-api";
 import { fetchMenu } from "@/lib/menu-api";
 import { fetchTables } from "@/lib/table-api";
@@ -257,15 +257,13 @@ export default function AdminCashierPage() {
               Transaksi offline, pesanan meja, dan pembayaran pelanggan.
             </p>
           </div>
-          <div className="relative w-full sm:max-w-sm">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Cari menu..."
-              className="w-full rounded-xl border border-neutral-300 bg-white py-2 pl-9 pr-4 text-sm outline-none focus:ring-2 focus:ring-[#2D5016]/30 dark:border-neutral-700 dark:bg-neutral-950"
-            />
-          </div>
+          <SearchInput
+            wrapperClassName="w-full sm:max-w-sm"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Cari menu..."
+            className="rounded-xl border-neutral-300 bg-white dark:border-neutral-700 dark:bg-neutral-950"
+          />
         </div>
 
         <div className="flex gap-2 overflow-x-auto pb-1">

@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
 import { mapDiningTable, RawDiningTable, RawQrSession } from "@/lib/table-mapper";
-import { createClient } from "@/utils/supabase/server";
+import { MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
 function originFromRequest(request: Request) {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, "");
+  if (siteUrl) return siteUrl;
+
   const url = new URL(request.url);
   const forwardedHost = request.headers.get("x-forwarded-host");
   const forwardedProto = request.headers.get("x-forwarded-proto");
@@ -18,17 +22,19 @@ function originFromRequest(request: Request) {
   return url.origin;
 }
 
+const QR_TTL_MS = 1000 * 60 * 60 * 24 * 365; // 365 hari
+
 export async function POST(request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "tables.manage"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk membuat QR meja." },
-      { status: 401 }
+      { error: authError || "Login admin dibutuhkan untuk membuat QR meja." },
+      { status: authStatus || 403 }
     );
   }
 
@@ -36,10 +42,16 @@ export async function POST(request: Request, { params }: RouteContext) {
     .from("dining_tables")
     .select("id,number,capacity,status,qr_code_url,created_at,updated_at")
     .eq("id", id)
-    .single();
+    .maybeSingle();
 
   if (tableError) {
-    return NextResponse.json({ error: tableError.message }, { status: 404 });
+    return NextResponse.json(
+      { error: toUserMessage(tableError, profile.role) },
+      { status: 500 }
+    );
+  }
+  if (!table) {
+    return NextResponse.json({ error: "Meja tidak ditemukan." }, { status: 404 });
   }
 
   await supabase
@@ -54,13 +66,22 @@ export async function POST(request: Request, { params }: RouteContext) {
       table_id: id,
       table_number: table.number,
       is_active: true,
-      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString(),
+      expires_at: new Date(Date.now() + QR_TTL_MS).toISOString(),
     })
     .select("id,table_id,table_number,token,is_active,expires_at,created_at")
-    .single();
+    .maybeSingle();
 
   if (sessionError) {
-    return NextResponse.json({ error: sessionError.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(sessionError, profile.role) },
+      { status: sessionError.code === "42501" ? 403 : 500 }
+    );
+  }
+  if (!session) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   const qrCodeUrl = `${originFromRequest(request)}/table/${table.number}?session=${
@@ -71,10 +92,19 @@ export async function POST(request: Request, { params }: RouteContext) {
     .update({ qr_code_url: qrCodeUrl })
     .eq("id", id)
     .select("id,number,capacity,status,qr_code_url,created_at,updated_at")
-    .single();
+    .maybeSingle();
 
   if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(updateError, profile.role) },
+      { status: updateError.code === "42501" ? 403 : 500 }
+    );
+  }
+  if (!updatedTable) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({

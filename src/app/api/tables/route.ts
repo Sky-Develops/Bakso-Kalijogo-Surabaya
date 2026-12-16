@@ -6,7 +6,8 @@ import {
   RawQrSession,
   RawTableOrder,
 } from "@/lib/table-mapper";
-import { createClient } from "@/utils/supabase/server";
+import { ALL_ADMIN_ROLES, MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 
 const tableSchema = z.object({
   number: z.number().int().positive(),
@@ -14,16 +15,10 @@ const tableSchema = z.object({
   status: z.enum(["AVAILABLE", "OCCUPIED", "RESERVED"]),
 });
 
-async function requireAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  return { supabase, user };
-}
-
 function originFromRequest(request: Request) {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, "");
+  if (siteUrl) return siteUrl;
+
   const url = new URL(request.url);
   const forwardedHost = request.headers.get("x-forwarded-host");
   const forwardedProto = request.headers.get("x-forwarded-proto");
@@ -35,10 +30,13 @@ function originFromRequest(request: Request) {
   return url.origin;
 }
 
+const QR_TTL_MS = 1000 * 60 * 60 * 24 * 365; // 365 hari
+
 async function createQrForTable(
-  supabase: Awaited<ReturnType<typeof createClient>>,
+  supabase: Awaited<ReturnType<typeof requireAdminRole>>["supabase"],
   table: RawDiningTable,
-  origin: string
+  origin: string,
+  role: string
 ) {
   await supabase
     .from("qr_sessions")
@@ -52,24 +50,38 @@ async function createQrForTable(
       table_id: table.id,
       table_number: table.number,
       is_active: true,
-      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString(),
+      expires_at: new Date(Date.now() + QR_TTL_MS).toISOString(),
     })
     .select("id,table_id,table_number,token,is_active,expires_at,created_at")
-    .single();
+    .maybeSingle();
 
-  if (error) throw new Error(error.message);
+  if (error) throw new Error(toUserMessage(error, role));
+  if (!session) throw new PermissionError(role);
 
   const qrCodeUrl = `${origin}/table/${table.number}?session=${session.token}`;
   await supabase
     .from("dining_tables")
     .update({ qr_code_url: qrCodeUrl })
-    .eq("id", table.id);
+    .eq("id", table.id)
+    .select("id")
+    .maybeSingle();
 
   return { ...(session as RawQrSession), qrCodeUrl };
 }
 
 export async function GET() {
-  const supabase = await createClient();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    ALL_ADMIN_ROLES,
+    "tables"
+  );
+
+  if (authError || !profile) {
+    return NextResponse.json(
+      { error: authError || "Akses ditolak." },
+      { status: authStatus || 403 }
+    );
+  }
+
   const [tablesResult, qrResult, ordersResult] = await Promise.all([
     supabase
       .from("dining_tables")
@@ -85,20 +97,30 @@ export async function GET() {
       .from("orders")
       .select("id,order_number,status,total_amount,table_id,table_number,created_at")
       .eq("order_type", "DINE_IN")
+      .is("deleted_at", null)
       .in("status", ["PENDING", "CONFIRMED", "PREPARING", "DELIVERING"])
       .order("created_at", { ascending: false }),
   ]);
 
   if (tablesResult.error) {
-    return NextResponse.json({ error: tablesResult.error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(tablesResult.error, profile.role) },
+      { status: 500 }
+    );
   }
 
   if (qrResult.error) {
-    return NextResponse.json({ error: qrResult.error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(qrResult.error, profile.role) },
+      { status: 500 }
+    );
   }
 
   if (ordersResult.error) {
-    return NextResponse.json({ error: ordersResult.error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(ordersResult.error, profile.role) },
+      { status: 500 }
+    );
   }
 
   const sessions = (qrResult.data ?? []) as RawQrSession[];
@@ -132,12 +154,15 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "tables.manage"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk menambah meja." },
-      { status: 401 }
+      { error: authError || "Login admin dibutuhkan untuk menambah meja." },
+      { status: authStatus || 403 }
     );
   }
 
@@ -160,14 +185,29 @@ export async function POST(request: Request) {
       status: payload.status,
     })
     .select("id,number,capacity,status,qr_code_url,created_at,updated_at")
-    .single();
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   const table = data as RawDiningTable;
-  const session = await createQrForTable(supabase, table, originFromRequest(request));
+  const session = await createQrForTable(
+    supabase,
+    table,
+    originFromRequest(request),
+    profile.role
+  );
 
   return NextResponse.json(
     {

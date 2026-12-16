@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Loader2, Search, ShoppingCart, Utensils } from "lucide-react";
+import { ArrowLeft, Loader2, ShoppingCart, Utensils } from "lucide-react";
 import { products, categories } from "@/lib/mock-data";
 import { fetchMenu } from "@/lib/menu-api";
 import { ProductCard } from "@/components/product-card";
 import { MenuDetailSheet } from "@/components/menu-detail-sheet";
+import { SearchInput } from "@/components/search-input";
 import { useCartStore } from "@/store/cart-store";
 import { Category, Product } from "@/types";
 
@@ -102,16 +103,12 @@ export default function MenuPage() {
 
           <div className="mx-auto max-w-6xl px-4 pb-4 md:px-8 lg:px-10">
             <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
-              <div className="flex items-center gap-3 rounded-full bg-white px-4 py-2.5 shadow-sm dark:bg-neutral-800">
-                <Search className="h-4 w-4 flex-shrink-0 text-neutral-400" />
-                <input
-                  type="text"
-                  placeholder="Cari menu..."
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  className="min-w-0 flex-1 bg-transparent text-sm text-neutral-700 outline-none placeholder:text-neutral-400 dark:text-neutral-200"
-                />
-              </div>
+              <SearchInput
+                placeholder="Cari menu..."
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                className="rounded-full border-0 bg-white pr-4 text-neutral-700 shadow-sm placeholder:text-neutral-400 focus-visible:ring-0 dark:bg-neutral-800 dark:text-neutral-200"
+              />
 
               <div className="flex gap-2 overflow-x-auto flex-nowrap lg:flex-wrap lg:overflow-visible">
                 {menuCategories.map((category) => (

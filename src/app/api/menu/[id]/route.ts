@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapProduct, RawMenuItem } from "@/lib/menu-mapper";
-import { createClient } from "@/utils/supabase/server";
+import { MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
+import type { Database } from "@/types/database";
 
 const MENU_SELECT = `
   *,
@@ -13,49 +15,47 @@ const MENU_SELECT = `
   )
 `;
 
-const menuItemSchema = z.object({
-  categoryId: z.string().uuid(),
-  name: z.string().min(3),
-  description: z.string().optional(),
-  price: z.number().positive(),
-  imageUrl: z.string().optional().or(z.literal("")),
-  imageAlt: z.string().optional(),
-  badge: z.enum(["Terlaris", "Baru"]).nullable().optional(),
-  rating: z.number().min(0).max(5).optional(),
-  stockQuantity: z.number().int().min(0).optional(),
-  isAvailable: z.boolean(),
-  spiceLevel: z.string().optional(),
-  toppings: z.array(z.string()).optional(),
-  servingTime: z.string().optional(),
-  recommendations: z.array(z.string()).optional(),
-});
+const menuItemUpdateSchema = z
+  .object({
+    categoryId: z.string().uuid("Kategori tidak valid.").optional(),
+    name: z.string().trim().min(3, "Nama menu minimal 3 karakter.").optional(),
+    description: z.string().optional(),
+    price: z.number().int("Harga harus bilangan bulat.").min(0, "Harga tidak boleh negatif.").optional(),
+    imageUrl: z.string().optional().or(z.literal("")),
+    imageAlt: z.string().optional(),
+    badge: z.enum(["Terlaris", "Baru"]).nullable().optional(),
+    rating: z.number().min(0, "Rating minimal 0.").max(5, "Rating maksimal 5.").optional(),
+    stockQuantity: z.number().int("Stok harus bilangan bulat.").min(0, "Stok tidak boleh negatif.").optional(),
+    isAvailable: z.boolean().optional(),
+    spiceLevel: z.string().optional(),
+    toppings: z.array(z.string()).optional(),
+    servingTime: z.string().optional(),
+    recommendations: z.array(z.string()).optional(),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "Tidak ada perubahan yang dikirim.",
+  });
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-async function requireAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  return { supabase, user };
-}
-
 export async function PATCH(request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "menu.edit"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk mengubah menu." },
-      { status: 401 }
+      { error: authError || "Akses ditolak." },
+      { status: authStatus || 403 }
     );
   }
 
   const body = await request.json();
-  const parsed = menuItemSchema.safeParse(body);
+  const parsed = menuItemUpdateSchema.safeParse(body);
 
   if (!parsed.success) {
     return NextResponse.json(
@@ -65,26 +65,49 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   }
 
   const payload = parsed.data;
-  const stockQuantity = payload.stockQuantity ?? 0;
+  const updates: Database["public"]["Tables"]["menu_items"]["Update"] = {};
+
+  if (payload.categoryId !== undefined) updates.category_id = payload.categoryId;
+  if (payload.name !== undefined) updates.name = payload.name;
+  if (payload.description !== undefined) updates.description = payload.description || null;
+  if (payload.price !== undefined) updates.price = payload.price;
+  if (payload.imageUrl !== undefined) updates.image_url = payload.imageUrl || null;
+  if (payload.imageAlt !== undefined) updates.image_alt = payload.imageAlt || null;
+  if (payload.badge !== undefined) updates.badge = payload.badge ?? null;
+  if (payload.rating !== undefined) updates.rating = payload.rating;
+  if (payload.stockQuantity !== undefined) updates.stock_quantity = payload.stockQuantity;
+  if (payload.isAvailable !== undefined) {
+    updates.is_available =
+      payload.stockQuantity !== undefined
+        ? payload.isAvailable && payload.stockQuantity > 0
+        : payload.isAvailable;
+  } else if (payload.stockQuantity !== undefined && payload.stockQuantity <= 0) {
+    updates.is_available = false;
+  }
+  if (payload.spiceLevel !== undefined) updates.spice_level = payload.spiceLevel || null;
+  if (payload.toppings !== undefined) updates.toppings = payload.toppings;
+  if (payload.servingTime !== undefined) updates.serving_time = payload.servingTime || null;
+  if (payload.recommendations !== undefined) updates.recommendations = payload.recommendations;
+
   const { data, error } = await supabase
     .from("menu_items")
-    .update({
-      category_id: payload.categoryId,
-      name: payload.name,
-      description: payload.description || null,
-      price: payload.price,
-      image_url: payload.imageUrl || null,
-      badge: payload.badge ?? null,
-      rating: payload.rating ?? 4.8,
-      stock_quantity: stockQuantity,
-      is_available: payload.isAvailable && stockQuantity > 0,
-    })
+    .update(updates)
     .eq("id", id)
     .select(MENU_SELECT)
-    .single();
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ product: mapProduct(data as RawMenuItem) });
@@ -92,19 +115,37 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
 export async function DELETE(_request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "menu.edit"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk menghapus menu." },
-      { status: 401 }
+      { error: authError || "Akses ditolak." },
+      { status: authStatus || 403 }
     );
   }
 
-  const { error } = await supabase.from("menu_items").delete().eq("id", id);
+  const { data, error } = await supabase
+    .from("menu_items")
+    .delete()
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ ok: true });

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapOrder, RawOrder } from "@/lib/order-mapper";
 import { createClient } from "@/utils/supabase/server";
+import { ALL_ADMIN_ROLES, can, requireAdminRole } from "@/lib/admin-auth";
+import { toUserMessage } from "@/lib/supabase-errors";
 
 const ORDER_SELECT = `
   *,
@@ -19,69 +21,64 @@ const ORDER_SELECT = `
   )
 `;
 
-const createOrderSchema = z
-  .object({
-    customerName: z.string().trim().min(1).max(80),
-    customerPhone: z.string().optional(),
-    deliveryAddress: z.string().optional(),
-    deliveryArea: z.string().optional(),
-    tableNumber: z.string().optional(),
-    notes: z.string().optional(),
-    orderType: z.enum(["ONLINE", "TAKEAWAY", "DINE_IN"]),
-    paymentMethod: z.enum(["CASH", "QRIS", "TRANSFER_BANK"]),
-    qrToken: z.string().optional(),
-    tableId: z.string().optional(),
-    items: z
-      .array(
-        z.object({
-          productId: z.string().min(1),
-          productName: z.string().optional(),
-          productImage: z.string().nullable().optional(),
-          quantity: z.number().int().min(1).max(50),
-          notes: z.string().optional(),
-        })
-      )
-      .min(1)
-      .max(30),
-  });
+const createOrderSchema = z.object({
+  customerName: z.string().trim().min(1).max(80),
+  customerPhone: z.string().optional(),
+  deliveryAddress: z.string().optional(),
+  deliveryArea: z.string().optional(),
+  tableNumber: z.string().optional(),
+  notes: z.string().optional(),
+  orderType: z.enum(["ONLINE", "TAKEAWAY", "DINE_IN"]),
+  paymentMethod: z.enum(["CASH", "QRIS", "TRANSFER_BANK"]),
+  qrToken: z.string().optional(),
+  tableId: z.string().optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        productName: z.string().optional(),
+        productImage: z.string().nullable().optional(),
+        quantity: z.number().int().min(1).max(50),
+        notes: z.string().optional(),
+      })
+    )
+    .min(1)
+    .max(30),
+});
 
-export async function GET(_request: Request) {
-  const supabase = await createClient();
+export async function GET(request: Request) {
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    ALL_ADMIN_ROLES,
+    "orders"
+  );
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login staf dibutuhkan untuk melihat pesanan." },
-      { status: 401 }
+      { error: authError || "Login staf dibutuhkan untuk melihat pesanan." },
+      { status: authStatus || 403 }
     );
   }
 
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role, is_active")
-    .eq("id", user.id)
-    .single();
+  const { searchParams } = new URL(request.url);
+  const wantArchived =
+    searchParams.get("includeDeleted") === "1" && can(profile.role, "orders.delete");
 
-  if (profileError || !profile || !profile.is_active) {
-    return NextResponse.json(
-      { error: "Akun belum diaktifkan oleh admin." },
-      { status: 403 }
-    );
-  }
-
-  const { data, error } = await supabase
+  let query = supabase
     .from("orders")
     .select(ORDER_SELECT)
     .order("created_at", { ascending: false })
-    .limit(100);
+    .limit(150);
+
+  if (!wantArchived) {
+    query = query.is("deleted_at", null);
+  }
+
+  const { data, error } = await query;
 
   if (error) {
     return NextResponse.json(
-      { error: error.code === "42501" ? "Anda tidak punya akses untuk aksi ini." : error.message },
-      { status: 500 }
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
     );
   }
 
@@ -104,7 +101,6 @@ export async function POST(request: Request) {
 
   const payload = parsed.data;
 
-  // Format items for create_order RPC
   const items = payload.items.map((it) => ({
     menu_item_id: it.productId,
     quantity: it.quantity,
@@ -125,7 +121,7 @@ export async function POST(request: Request) {
   });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json({ error: toUserMessage(error) }, { status: 400 });
   }
 
   const res = data as unknown as {
@@ -141,22 +137,25 @@ export async function POST(request: Request) {
     payment_reference?: string | null;
   };
 
-  return NextResponse.json({
-    order: {
-      id: res.order_id,
-      orderNumber: res.order_number,
+  return NextResponse.json(
+    {
+      order: {
+        id: res.order_id,
+        orderNumber: res.order_number,
+        trackingToken: res.tracking_token,
+        status: res.status,
+        paymentStatus: res.payment_status,
+        orderType: payload.orderType,
+        paymentMethod: payload.paymentMethod,
+        totalAmount: res.total_amount,
+        subtotal: res.subtotal,
+        shippingFee: res.shipping_fee,
+        serviceFee: res.service_fee,
+        customerName: payload.customerName,
+        createdAt: new Date().toISOString(),
+      },
       trackingToken: res.tracking_token,
-      status: res.status,
-      paymentStatus: res.payment_status,
-      orderType: payload.orderType,
-      paymentMethod: payload.paymentMethod,
-      totalAmount: res.total_amount,
-      subtotal: res.subtotal,
-      shippingFee: res.shipping_fee,
-      serviceFee: res.service_fee,
-      customerName: payload.customerName,
-      createdAt: new Date().toISOString(),
     },
-    trackingToken: res.tracking_token,
-  }, { status: 201 });
+    { status: 201 }
+  );
 }

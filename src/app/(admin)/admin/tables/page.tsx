@@ -15,7 +15,6 @@ import {
   Printer,
   QrCode,
   RefreshCcw,
-  Search,
   Trash2,
   X,
 } from "lucide-react";
@@ -27,8 +26,12 @@ import {
   updateTable,
 } from "@/lib/table-api";
 import { fetchOrder } from "@/lib/order-api";
-import { formatPrice } from "@/lib/mock-data";
+import { formatPrice, formatDate } from "@/lib/mock-data";
 import { createClient } from "@/utils/supabase/client";
+import { useAdminRole } from "@/hooks/use-admin-role";
+import { can } from "@/lib/permissions";
+import { toUserMessage } from "@/lib/supabase-errors";
+import { SearchInput } from "@/components/search-input";
 import { cn } from "@/lib/utils";
 import { DiningTable, Order, TableStatus } from "@/types";
 import { toast } from "sonner";
@@ -73,11 +76,15 @@ function qrImageUrl(url?: string | null) {
 }
 
 export default function AdminTablesPage() {
+  const { role } = useAdminRole();
+  const canManage = can(role, "tables.manage");
+
   const [tables, setTables] = useState<DiningTable[]>([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<TableStatusFilter>("ALL");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingTable, setEditingTable] = useState<DiningTable | null>(null);
   const [form, setForm] = useState<TableFormState>(EMPTY_FORM);
@@ -90,11 +97,11 @@ export default function AdminTablesPage() {
       const result = await fetchTables();
       setTables(result.tables);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal memuat meja.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -133,6 +140,7 @@ export default function AdminTablesPage() {
   }, [filter, search, tables]);
 
   const openCreateForm = () => {
+    if (!canManage) return;
     const maxNumber = tables.reduce((max, table) => Math.max(max, table.number), 0);
     setEditingTable(null);
     setForm({ ...EMPTY_FORM, number: (maxNumber + 1).toString() });
@@ -140,6 +148,7 @@ export default function AdminTablesPage() {
   };
 
   const openEditForm = (table: DiningTable) => {
+    if (!canManage) return;
     setEditingTable(table);
     setForm({
       number: table.number.toString(),
@@ -151,6 +160,7 @@ export default function AdminTablesPage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canManage) return;
     setSaving(true);
 
     try {
@@ -179,7 +189,7 @@ export default function AdminTablesPage() {
       toast.success(editingTable ? "Meja berhasil diperbarui." : "Meja berhasil ditambahkan.");
       setFormOpen(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal menyimpan meja.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setSaving(false);
     }
@@ -189,15 +199,16 @@ export default function AdminTablesPage() {
     try {
       const result = await updateTable(table.id, { status });
       setTables((current) =>
-        current.map((item) => (item.id === table.id ? result.table : item))
+        current.map((item) => (item.id === table.id ? { ...item, ...result.table } : item))
       );
       toast.success(`Status meja ${table.number} diperbarui.`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal mengubah status meja.");
+      toast.error(toUserMessage(error, role));
     }
   };
 
   const handleDelete = async (table: DiningTable) => {
+    if (!canManage) return;
     const ok = window.confirm(`Hapus Meja ${table.number}?`);
     if (!ok) return;
 
@@ -206,20 +217,24 @@ export default function AdminTablesPage() {
       setTables((current) => current.filter((item) => item.id !== table.id));
       toast.success("Meja berhasil dihapus.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal menghapus meja.");
+      toast.error(toUserMessage(error, role));
     }
   };
 
   const handleRegenerateQr = async (table: DiningTable) => {
+    if (!canManage) return;
+    setRegeneratingId(table.id);
     try {
       const result = await regenerateTableQr(table.id);
       setTables((current) =>
         current.map((item) => (item.id === table.id ? result.table : item))
       );
       setQrPreview(result.table);
-      toast.success(`QR Meja ${table.number} dibuat ulang.`);
+      toast.success(`QR Meja ${table.number} dibuat ulang (berlaku 365 hari).`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal membuat QR meja.");
+      toast.error(toUserMessage(error, role));
+    } finally {
+      setRegeneratingId(null);
     }
   };
 
@@ -239,7 +254,7 @@ export default function AdminTablesPage() {
       const { order } = await fetchOrder(orderId);
       setOrderDetailPreview(order);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal memuat detail pesanan.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setLoadingOrder(null);
     }
@@ -256,36 +271,38 @@ export default function AdminTablesPage() {
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
           <button
+            type="button"
             onClick={() => window.print()}
             className="flex items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 py-2 text-sm font-bold text-neutral-700 shadow-sm transition-colors hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800"
           >
             <Printer className="h-5 w-5" />
             Cetak QR
           </button>
-          <button
-            onClick={openCreateForm}
-            className="flex items-center justify-center gap-2 rounded-xl bg-[#2D5016] px-4 py-2 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#2D5016]/90"
-          >
-            <Plus className="h-5 w-5" />
-            Tambah Meja
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              onClick={openCreateForm}
+              className="flex items-center justify-center gap-2 rounded-xl bg-[#2D5016] px-4 py-2 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#2D5016]/90"
+            >
+              <Plus className="h-5 w-5" />
+              Tambah Meja
+            </button>
+          )}
         </div>
       </div>
 
       <div className="flex flex-col gap-2 sm:flex-row">
-        <div className="relative max-w-sm flex-1">
-          <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-neutral-400" />
-          <input
-            type="text"
-            placeholder="Cari nomor meja..."
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="w-full rounded-xl border border-neutral-300 bg-white py-2 pl-10 pr-4 text-sm outline-none focus:ring-2 focus:ring-[#2D5016]/50 dark:border-neutral-700 dark:bg-neutral-900"
-          />
-        </div>
+        <SearchInput
+          wrapperClassName="max-w-sm flex-1"
+          placeholder="Cari nomor meja..."
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className="rounded-xl border-neutral-300 bg-white dark:border-neutral-700 dark:bg-neutral-900"
+        />
         <div className="flex gap-2 overflow-x-auto pb-2 sm:pb-0">
           {STATUS_TABS.map((tab) => (
             <button
+              type="button"
               key={tab.id}
               onClick={() => setFilter(tab.id)}
               className={cn(
@@ -328,7 +345,12 @@ export default function AdminTablesPage() {
                     Meja {table.number}
                   </span>
                 </div>
-                <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-bold", STATUS_STYLE[table.status])}>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[10px] font-bold",
+                    STATUS_STYLE[table.status]
+                  )}
+                >
                   {STATUS_LABEL[table.status]}
                 </span>
               </div>
@@ -336,6 +358,7 @@ export default function AdminTablesPage() {
               <div className="grid gap-4 p-4">
                 <div className="grid grid-cols-[120px_1fr] gap-4">
                   <button
+                    type="button"
                     onClick={() => setQrPreview(table)}
                     className="rounded-xl border border-neutral-100 bg-neutral-50 p-2 dark:border-neutral-800 dark:bg-neutral-900"
                   >
@@ -361,24 +384,37 @@ export default function AdminTablesPage() {
                     </p>
                     <p className="mt-3 text-neutral-500">QR Session</p>
                     <p className="truncate text-xs font-semibold text-neutral-900 dark:text-white">
-                      {table.activeQrSession ? "Aktif" : "Belum aktif"}
+                      {table.activeQrSession ? "Aktif" : "Kedaluwarsa / Belum aktif"}
                     </p>
+                    {table.activeQrSession?.expiresAt && (
+                      <p className="truncate text-[10px] text-neutral-400">
+                        Berlaku s/d{" "}
+                        {new Date(table.activeQrSession.expiresAt).toLocaleDateString("id-ID")}
+                      </p>
+                    )}
                     {table.currentOrder && (
                       <button
-                        onClick={() => handleViewOrder(table.currentOrder!.id)}
+                        type="button"
+                        onClick={() => void handleViewOrder(table.currentOrder!.id)}
                         disabled={loadingOrder === table.currentOrder!.id}
                         className="mt-3 w-full text-left rounded-lg bg-neutral-50 p-2 hover:bg-neutral-100 transition-colors dark:bg-neutral-900 dark:hover:bg-neutral-800"
                       >
                         <div className="flex items-center justify-between gap-1 text-xs font-bold text-amber-600">
                           <span className="flex items-center gap-1">
-                            {loadingOrder === table.currentOrder!.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Clock className="h-3.5 w-3.5" />}
+                            {loadingOrder === table.currentOrder!.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Clock className="h-3.5 w-3.5" />
+                            )}
                             {table.currentOrder.orderNumber}
                           </span>
                         </div>
                         <p className="mt-1 text-xs text-neutral-500">
                           {formatPrice(table.currentOrder.totalAmount)}
                         </p>
-                        <p className="mt-1 text-[10px] text-neutral-400 font-medium">Lihat Detail →</p>
+                        <p className="mt-1 text-[10px] text-neutral-400 font-medium">
+                          Lihat Detail →
+                        </p>
                       </button>
                     )}
                     {!table.currentOrder && table.status === "AVAILABLE" && (
@@ -390,33 +426,46 @@ export default function AdminTablesPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 print:hidden">
-                  <button
-                    onClick={() => void handleRegenerateQr(table)}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
-                  >
-                    <RefreshCcw className="h-3.5 w-3.5" />
-                    QR
-                  </button>
-                  <button
-                    onClick={() => copyQrUrl(table)}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    Copy
-                  </button>
-                  <button
-                    onClick={() => openEditForm(table)}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
-                  >
-                    <Edit className="h-3.5 w-3.5" />
-                    Edit
-                  </button>
-                </div>
+                {canManage && (
+                  <div className="grid grid-cols-3 gap-2 print:hidden">
+                    <button
+                      type="button"
+                      disabled={regeneratingId === table.id}
+                      onClick={() => void handleRegenerateQr(table)}
+                      title="Buat ulang QR"
+                      className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700 disabled:opacity-50"
+                    >
+                      <RefreshCcw
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          regeneratingId === table.id && "animate-spin"
+                        )}
+                      />
+                      Buat ulang QR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyQrUrl(table)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditForm(table)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
+                    >
+                      <Edit className="h-3.5 w-3.5" />
+                      Edit
+                    </button>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-3 gap-2 print:hidden">
                   {(["AVAILABLE", "OCCUPIED", "RESERVED"] as TableStatus[]).map((status) => (
                     <button
+                      type="button"
                       key={status}
                       onClick={() => void handleStatusChange(table, status)}
                       className={cn(
@@ -447,13 +496,16 @@ export default function AdminTablesPage() {
                   ) : (
                     <span className="text-xs text-neutral-400">QR belum dibuat</span>
                   )}
-                  <button
-                    onClick={() => void handleDelete(table)}
-                    className="flex items-center gap-1 text-xs font-bold text-red-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Hapus
-                  </button>
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(table)}
+                      className="flex items-center gap-1 text-xs font-bold text-red-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Hapus
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -467,7 +519,7 @@ export default function AdminTablesPage() {
         </div>
       )}
 
-      {formOpen && (
+      {formOpen && canManage && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 p-4 print:hidden">
           <div className="mx-auto my-10 max-w-xl rounded-xl bg-white shadow-xl dark:bg-neutral-950">
             <div className="flex items-center justify-between border-b border-neutral-100 p-4 dark:border-neutral-800">
@@ -480,6 +532,7 @@ export default function AdminTablesPage() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setFormOpen(false)}
                 className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
               >
@@ -560,6 +613,7 @@ export default function AdminTablesPage() {
                 <p className="text-sm text-neutral-500">Scan untuk membuka menu meja.</p>
               </div>
               <button
+                type="button"
                 onClick={() => setQrPreview(null)}
                 className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
               >
@@ -585,14 +639,21 @@ export default function AdminTablesPage() {
             <p className="mt-3 break-all text-xs text-neutral-500">
               {qrPreview.qrCodeUrl ?? "QR belum dibuat."}
             </p>
+            {qrPreview.activeQrSession?.expiresAt && (
+              <p className="mt-1 text-[11px] text-neutral-400">
+                Berlaku sampai: {formatDate(qrPreview.activeQrSession.expiresAt)}
+              </p>
+            )}
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button
+                type="button"
                 onClick={() => copyQrUrl(qrPreview)}
                 className="rounded-xl border border-neutral-200 px-4 py-2 text-sm font-bold dark:border-neutral-700"
               >
                 Salin Link
               </button>
               <button
+                type="button"
                 onClick={() => window.print()}
                 className="rounded-xl bg-[#2D5016] px-4 py-2 text-sm font-bold text-white"
               >
@@ -608,12 +669,18 @@ export default function AdminTablesPage() {
           <div className="mx-auto my-10 max-w-lg rounded-xl bg-white shadow-xl dark:bg-neutral-950">
             <div className="flex items-center justify-between border-b border-neutral-100 p-4 dark:border-neutral-800">
               <div>
-                <h2 className="text-lg font-bold text-neutral-900 dark:text-white">Detail Pesanan {orderDetailPreview.orderNumber}</h2>
+                <h2 className="text-lg font-bold text-neutral-900 dark:text-white">
+                  Detail Pesanan {orderDetailPreview.orderNumber}
+                </h2>
                 <p className="text-sm text-neutral-500">
                   {new Date(orderDetailPreview.createdAt).toLocaleString("id-ID")}
                 </p>
               </div>
-              <button onClick={() => setOrderDetailPreview(null)} className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+              <button
+                type="button"
+                onClick={() => setOrderDetailPreview(null)}
+                className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -621,32 +688,48 @@ export default function AdminTablesPage() {
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div>
                   <p className="text-neutral-500">Nama Pelanggan</p>
-                  <p className="font-bold text-neutral-900 dark:text-white">{orderDetailPreview.customerName}</p>
+                  <p className="font-bold text-neutral-900 dark:text-white">
+                    {orderDetailPreview.customerName}
+                  </p>
                 </div>
                 <div>
                   <p className="text-neutral-500">Status</p>
-                  <p className="font-bold text-neutral-900 dark:text-white">{orderDetailPreview.status}</p>
+                  <p className="font-bold text-neutral-900 dark:text-white">
+                    {orderDetailPreview.status}
+                  </p>
                 </div>
                 <div>
                   <p className="text-neutral-500">Pax / Catatan</p>
-                  <p className="font-bold text-neutral-900 dark:text-white">{orderDetailPreview.notes || "-"}</p>
+                  <p className="font-bold text-neutral-900 dark:text-white">
+                    {orderDetailPreview.notes || "-"}
+                  </p>
                 </div>
                 <div>
                   <p className="text-neutral-500">Total Tagihan</p>
-                  <p className="font-bold text-[#2D5016]">{formatPrice(orderDetailPreview.totalAmount)}</p>
+                  <p className="font-bold text-[#2D5016]">
+                    {formatPrice(orderDetailPreview.totalAmount)}
+                  </p>
                 </div>
               </div>
-              
+
               <div className="mt-2 border-t border-neutral-100 pt-4 dark:border-neutral-800">
-                <h3 className="font-bold mb-3 text-sm text-neutral-900 dark:text-white">Daftar Menu</h3>
+                <h3 className="font-bold mb-3 text-sm text-neutral-900 dark:text-white">
+                  Daftar Menu
+                </h3>
                 <div className="grid gap-2">
                   {orderDetailPreview.items.map((item) => (
                     <div key={item.id} className="flex justify-between text-sm">
                       <div className="flex gap-2">
-                        <span className="font-bold text-neutral-900 dark:text-white">{item.quantity}x</span>
+                        <span className="font-bold text-neutral-900 dark:text-white">
+                          {item.quantity}x
+                        </span>
                         <span className="text-neutral-700 dark:text-neutral-300">
                           {item.productName}
-                          {item.notes && <span className="block text-xs font-medium text-amber-600 mt-0.5">Catatan: {item.notes}</span>}
+                          {item.notes && (
+                            <span className="block text-xs font-medium text-amber-600 mt-0.5">
+                              Catatan: {item.notes}
+                            </span>
+                          )}
                         </span>
                       </div>
                       <span className="font-bold text-neutral-900 dark:text-white">

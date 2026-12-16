@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapCategory, RawMenuCategory } from "@/lib/menu-mapper";
-import { createClient } from "@/utils/supabase/server";
+import { MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 
 const categorySchema = z.object({
-  name: z.string().min(2),
+  name: z.string().trim().min(2, "Nama kategori minimal 2 karakter."),
   icon: z.string().optional(),
   sortOrder: z.number().int().min(0),
   isActive: z.boolean().optional(),
@@ -14,23 +15,17 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-async function requireAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  return { supabase, user };
-}
-
 export async function PATCH(request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "categories.edit"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk mengubah kategori." },
-      { status: 401 }
+      { error: authError || "Akses ditolak." },
+      { status: authStatus || 403 }
     );
   }
 
@@ -55,10 +50,20 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     })
     .eq("id", id)
     .select("id,name,icon,sort_order,is_active")
-    .single();
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ category: mapCategory(data as RawMenuCategory) });
@@ -66,25 +71,46 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
 export async function DELETE(_request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "categories.edit"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk menghapus kategori." },
-      { status: 401 }
+      { error: authError || "Akses ditolak." },
+      { status: authStatus || 403 }
     );
   }
 
-  const { error } = await supabase.from("menu_categories").delete().eq("id", id);
+  const { data, error } = await supabase
+    .from("menu_categories")
+    .delete()
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
-    if (error.code === '23503') {
+    if (error.code === "23503") {
       return NextResponse.json(
-        { error: "Kategori tidak bisa dihapus karena masih ada menu di dalamnya. Pindahkan atau hapus menu tersebut dulu." },
+        {
+          error:
+            "Kategori tidak bisa dihapus karena masih ada menu di dalamnya. Pindahkan atau hapus menu tersebut dulu.",
+        },
         { status: 400 }
       );
     }
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ ok: true });

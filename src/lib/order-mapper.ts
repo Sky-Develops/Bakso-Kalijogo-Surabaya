@@ -42,6 +42,11 @@ export type RawOrder = {
   driver_phone?: string | null;
   table_number?: string | null;
   notes?: string | null;
+  delivery_proof_path?: string | null;
+  delivered_at?: string | null;
+  delivered_by?: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
   order_items?: RawOrderItem[] | null;
 };
@@ -91,6 +96,11 @@ export function mapOrder(row: RawOrder): Order {
     driverPhone: row.driver_phone ?? undefined,
     tableNumber: row.table_number ?? undefined,
     notes: row.notes ?? undefined,
+    deliveryProofPath: row.delivery_proof_path ?? null,
+    deliveredAt: row.delivered_at ?? null,
+    deliveredBy: row.delivered_by ?? null,
+    deletedAt: row.deleted_at ?? null,
+    deletedBy: row.deleted_by ?? null,
     items: (row.order_items ?? []).map(mapOrderItem),
     createdAt: row.created_at,
   };

@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Save, User, Mail, Phone, AtSign, KeyRound, Plus, Check, X, Eye, EyeOff } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { normalizeRole, Role } from "@/lib/permissions";
-import { toUserMessage } from "@/lib/supabase-errors";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 import { toast } from "sonner";
 
 // Validasi username: huruf kapital (A-Z), angka (0-9), karakter @ dan . saja, tanpa spasi
@@ -65,7 +65,7 @@ export function AdminProfileTab() {
           .from("profiles")
           .select("full_name, phone, email, username, role")
           .eq("id", user.id)
-          .single();
+          .maybeSingle();
         if (data) {
           const normalized = normalizeRole(data.role);
           if (normalized) setCurrentRole(normalized);
@@ -110,18 +110,19 @@ export function AdminProfileTab() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Tidak ada sesi login.");
 
-      // Update profile table, create it first if the auth user does not have a profile row yet.
-      const { error: profileError } = await supabase
+      const { data: updatedProfile, error: profileError } = await supabase
         .from("profiles")
-        .upsert({
-          id: user.id,
+        .update({
           full_name: profile.fullName,
           phone: profile.phone,
           email: profile.email,
           username: profile.username || null,
-          role: currentRole,
-        }, { onConflict: "id" });
+        })
+        .eq("id", user.id)
+        .select("id")
+        .maybeSingle();
       if (profileError) throw profileError;
+      if (!updatedProfile) throw new PermissionError(currentRole);
 
       // Update email in auth if changed
       if (profile.email && profile.email !== user.email) {

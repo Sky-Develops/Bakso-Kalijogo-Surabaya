@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { Coffee, Edit, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { Coffee, Edit, Info, Loader2, Plus, Trash2, X } from "lucide-react";
 import {
   CategoryInput,
   createCategory,
@@ -9,6 +9,10 @@ import {
   fetchCategories,
   updateCategory,
 } from "@/lib/category-api";
+import { can } from "@/lib/permissions";
+import { toUserMessage } from "@/lib/supabase-errors";
+import { useAdminRole } from "@/hooks/use-admin-role";
+import { SearchInput } from "@/components/search-input";
 import { Category } from "@/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -46,6 +50,9 @@ function categoryToForm(category: Category): CategoryFormState {
 }
 
 export default function AdminCategoriesPage() {
+  const { role } = useAdminRole();
+  const canEdit = can(role, "categories.edit");
+
   const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -60,11 +67,11 @@ export default function AdminCategoriesPage() {
       const result = await fetchCategories();
       setCategories(result.categories);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal memuat kategori.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -82,6 +89,7 @@ export default function AdminCategoriesPage() {
   }, [categories, search]);
 
   const openCreateForm = () => {
+    if (!canEdit) return;
     setEditingCategory(null);
     setForm({
       ...EMPTY_FORM,
@@ -91,6 +99,7 @@ export default function AdminCategoriesPage() {
   };
 
   const openEditForm = (category: Category) => {
+    if (!canEdit) return;
     setEditingCategory(category);
     setForm(categoryToForm(category));
     setFormOpen(true);
@@ -98,6 +107,7 @@ export default function AdminCategoriesPage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canEdit) return;
     setSaving(true);
 
     try {
@@ -123,13 +133,14 @@ export default function AdminCategoriesPage() {
       );
       setFormOpen(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal menyimpan kategori.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (category: Category) => {
+    if (!canEdit) return;
     const ok = window.confirm(`Hapus kategori "${category.name}"?`);
     if (!ok) return;
 
@@ -138,11 +149,7 @@ export default function AdminCategoriesPage() {
       setCategories((current) => current.filter((item) => item.id !== category.id));
       toast.success("Kategori berhasil dihapus.");
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Kategori gagal dihapus. Pastikan tidak ada menu yang memakai kategori ini."
-      );
+      toast.error(toUserMessage(error, role));
     }
   };
 
@@ -155,25 +162,32 @@ export default function AdminCategoriesPage() {
             Kategori tersimpan di Supabase dan dipakai oleh admin menu serta customer menu.
           </p>
         </div>
-        <button
-          onClick={openCreateForm}
-          className="flex items-center justify-center gap-2 rounded-xl bg-[#2D5016] px-4 py-2 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#2D5016]/90"
-        >
-          <Plus className="h-5 w-5" />
-          Kategori Baru
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="flex items-center justify-center gap-2 rounded-xl bg-[#2D5016] px-4 py-2 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#2D5016]/90"
+          >
+            <Plus className="h-5 w-5" />
+            Kategori Baru
+          </button>
+        )}
       </div>
 
-      <div className="relative max-w-sm">
-        <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-neutral-400" />
-        <input
-          type="text"
-          placeholder="Cari kategori..."
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className="w-full rounded-xl border border-neutral-300 bg-white py-2 pl-10 pr-4 text-sm outline-none focus:ring-2 focus:ring-[#2D5016]/50 dark:border-neutral-700 dark:bg-neutral-900"
-        />
-      </div>
+      {role && !canEdit && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-300">
+          <Info className="h-4 w-4 flex-shrink-0" />
+          <span>Hanya admin yang dapat mengubah menu dan kategori</span>
+        </div>
+      )}
+
+      <SearchInput
+        wrapperClassName="max-w-sm"
+        placeholder="Cari kategori..."
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        className="rounded-xl border-neutral-300 bg-white dark:border-neutral-700 dark:bg-neutral-900"
+      />
 
       {loading ? (
         <div className="flex flex-1 items-center justify-center py-20">
@@ -216,22 +230,26 @@ export default function AdminCategoriesPage() {
                 </span>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => openEditForm(category)}
-                  className="flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 py-2 text-xs font-bold text-neutral-700 dark:border-neutral-700 dark:text-neutral-300"
-                >
-                  <Edit className="h-3.5 w-3.5" />
-                  Edit
-                </button>
-                <button
-                  onClick={() => void handleDelete(category)}
-                  className="flex items-center justify-center gap-1.5 rounded-lg bg-red-50 py-2 text-xs font-bold text-red-600 dark:bg-red-900/10 dark:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Hapus
-                </button>
-              </div>
+              {canEdit && (
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEditForm(category)}
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-neutral-200 py-2 text-xs font-bold text-neutral-700 dark:border-neutral-700 dark:text-neutral-300"
+                  >
+                    <Edit className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(category)}
+                    className="flex items-center justify-center gap-1.5 rounded-lg bg-red-50 py-2 text-xs font-bold text-red-600 dark:bg-red-900/10 dark:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Hapus
+                  </button>
+                </div>
+              )}
             </div>
           ))}
 
@@ -243,7 +261,7 @@ export default function AdminCategoriesPage() {
         </div>
       )}
 
-      {formOpen && (
+      {formOpen && canEdit && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 p-4">
           <div className="mx-auto my-10 max-w-xl rounded-xl bg-white shadow-xl dark:bg-neutral-950">
             <div className="flex items-center justify-between border-b border-neutral-100 p-4 dark:border-neutral-800">
@@ -254,6 +272,7 @@ export default function AdminCategoriesPage() {
                 <p className="text-sm text-neutral-500">Urutan kategori memengaruhi menu customer.</p>
               </div>
               <button
+                type="button"
                 onClick={() => setFormOpen(false)}
                 className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
               >

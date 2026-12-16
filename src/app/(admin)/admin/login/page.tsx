@@ -1,47 +1,60 @@
 "use client";
 
-import { FormEvent, useState } from "react";
-import { useRouter } from "next/navigation";
+import { FormEvent, Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Store, Lock, Loader2, Eye, EyeOff, Mail, X, CheckCircle } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { getDefaultAdminHome, normalizeRole } from "@/lib/permissions";
+import { toUserMessage } from "@/lib/supabase-errors";
 import { toast } from "sonner";
 
 type LoginView = "login" | "forgot";
 
-export default function AdminLoginPage() {
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  no_profile:
+    "Akun Google ini belum terdaftar sebagai staf di sistem. Hubungi pemilik toko untuk mendaftarkan akun Anda.",
+  oauth_failed: "Login Google gagal diproses. Silakan coba lagi.",
+};
+
+function LoginFormContent() {
   const [view, setView] = useState<LoginView>("login");
 
-  // Login state
-  const [identifier, setIdentifier] = useState(""); // email / phone / username
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const router = useRouter();
+  const searchParams = useSearchParams();
 
-  // Forgot password state
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSending, setForgotSending] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
 
   const supabase = createClient();
 
+  useEffect(() => {
+    const errKey = searchParams.get("error");
+    if (errKey && OAUTH_ERROR_MESSAGES[errKey]) {
+      toast.error(OAUTH_ERROR_MESSAGES[errKey]);
+    }
+  }, [searchParams]);
+
   /** Resolve identifier to an email address for signInWithPassword */
   const resolveToEmail = async (id: string): Promise<string | null> => {
     const isPhone = /^[0-9+\-\s()]{8,}$/.test(id.replace(/\s/g, ""));
     const isEmail = id.includes("@") && id.includes(".");
 
-    if (isEmail) return id; // already an email
+    if (isEmail) return id;
 
     if (isPhone) {
-      // Try to look up email by phone in profiles
       const { data } = await supabase
         .from("profiles")
         .select("email")
-        .eq("phone", id.replace(/\D/g, "")) // digits only
+        .eq("phone", id.replace(/\D/g, ""))
         .maybeSingle();
       if (data?.email) return data.email;
-      // try with leading format
+
       const { data: data2 } = await supabase
         .from("profiles")
         .select("email")
@@ -50,7 +63,6 @@ export default function AdminLoginPage() {
       return data2?.email ?? null;
     }
 
-    // Treat as username
     const { data } = await supabase
       .from("profiles")
       .select("email")
@@ -75,27 +87,49 @@ export default function AdminLoginPage() {
         return;
       }
 
-      const { error } = await supabase.auth.signInWithPassword({
+      const { data: signInData, error } = await supabase.auth.signInWithPassword({
         email: resolvedEmail,
         password,
       });
 
       if (error) {
-        if (error.message.toLowerCase().includes("invalid login credentials")) {
+        const lower = error.message.toLowerCase();
+        if (lower.includes("invalid login credentials")) {
           toast.error("Kata sandi salah atau akun belum dikonfirmasi.");
-        } else if (error.message.toLowerCase().includes("email not confirmed")) {
+        } else if (lower.includes("email not confirmed")) {
           toast.error("Email belum dikonfirmasi. Cek inbox email Anda.");
         } else {
-          toast.error("Gagal login: " + error.message);
+          toast.error(toUserMessage(error));
         }
+        return;
+      }
+
+      if (signInData.user) {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("role, is_active")
+          .eq("id", signInData.user.id)
+          .maybeSingle();
+
+        if (!profile || !profile.is_active) {
+          toast.info("Akun kamu menunggu persetujuan admin.");
+          router.push("/admin/pending");
+          router.refresh();
+          return;
+        }
+
+        const role = normalizeRole(profile.role);
+        toast.success("Berhasil masuk!");
+        router.push(getDefaultAdminHome(role));
+        router.refresh();
         return;
       }
 
       toast.success("Berhasil masuk!");
       router.push("/admin");
       router.refresh();
-    } catch {
-      toast.error("Terjadi kesalahan sistem.");
+    } catch (err) {
+      toast.error(toUserMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -107,19 +141,32 @@ export default function AdminLoginPage() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${window.location.origin}/admin`,
+          redirectTo: `${window.location.origin}/auth/callback?next=/admin`,
+          queryParams: { prompt: "select_account" },
         },
       });
       if (error) throw error;
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal login dengan Google. Pastikan Google OAuth sudah dikonfigurasi.");
+      const msg = err instanceof Error ? err.message : "";
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes("unsupported provider") ||
+        lower.includes("provider is not enabled")
+      ) {
+        toast.error("Login Google belum diaktifkan oleh pemilik");
+      } else {
+        toast.error(toUserMessage(err));
+      }
       setGoogleLoading(false);
     }
   };
 
   const handleForgotPassword = async (e: FormEvent) => {
     e.preventDefault();
-    if (!forgotEmail) { toast.error("Masukkan email Anda."); return; }
+    if (!forgotEmail) {
+      toast.error("Masukkan email Anda.");
+      return;
+    }
     setForgotSending(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail, {
@@ -128,7 +175,7 @@ export default function AdminLoginPage() {
       if (error) throw error;
       setForgotSent(true);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal mengirim email reset.");
+      toast.error(toUserMessage(err));
     } finally {
       setForgotSending(false);
     }
@@ -140,10 +187,7 @@ export default function AdminLoginPage() {
   return (
     <div className="min-h-[100dvh] flex items-center justify-center bg-gradient-to-br from-neutral-50 to-green-50/30 dark:from-neutral-950 dark:to-neutral-900 px-4">
       <div className="w-full max-w-md">
-        {/* Card */}
         <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 p-8 shadow-xl shadow-neutral-100 dark:shadow-none">
-
-          {/* Header */}
           <div className="flex flex-col items-center mb-8">
             <div className="w-16 h-16 bg-[#2D5016]/10 rounded-2xl flex items-center justify-center mb-4 text-[#2D5016]">
               <Store className="w-8 h-8" />
@@ -154,11 +198,9 @@ export default function AdminLoginPage() {
             <p className="text-neutral-500 text-sm mt-1">Bakso Kalijogo Surabaya</p>
           </div>
 
-          {/* ─── LOGIN VIEW ─── */}
           {view === "login" && (
             <>
               <form onSubmit={handleLogin} className="space-y-4">
-                {/* Identifier */}
                 <div className="space-y-1.5">
                   <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
                     Email / No. HP / Username
@@ -178,7 +220,6 @@ export default function AdminLoginPage() {
                   </div>
                 </div>
 
-                {/* Password */}
                 <div className="space-y-1.5">
                   <div className="flex justify-between items-center">
                     <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
@@ -215,7 +256,6 @@ export default function AdminLoginPage() {
                   </div>
                 </div>
 
-                {/* Submit */}
                 <button
                   id="login-submit"
                   type="submit"
@@ -226,16 +266,15 @@ export default function AdminLoginPage() {
                 </button>
               </form>
 
-              {/* Divider */}
               <div className="flex items-center gap-3 my-5">
                 <div className="flex-1 h-px bg-neutral-200 dark:bg-neutral-700" />
                 <span className="text-xs text-neutral-400 font-medium">atau</span>
                 <div className="flex-1 h-px bg-neutral-200 dark:bg-neutral-700" />
               </div>
 
-              {/* Google Login */}
               <button
                 id="login-google"
+                type="button"
                 onClick={handleGoogleLogin}
                 disabled={googleLoading}
                 className="w-full flex items-center justify-center gap-3 border border-neutral-300 dark:border-neutral-700 rounded-xl py-3 font-semibold text-sm text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-all disabled:opacity-70"
@@ -255,7 +294,6 @@ export default function AdminLoginPage() {
             </>
           )}
 
-          {/* ─── FORGOT PASSWORD VIEW ─── */}
           {view === "forgot" && (
             <>
               {forgotSent ? (
@@ -268,7 +306,11 @@ export default function AdminLoginPage() {
                     Kami telah mengirim link reset kata sandi ke <strong>{forgotEmail}</strong>. Periksa inbox atau folder spam Anda.
                   </p>
                   <button
-                    onClick={() => { setView("login"); setForgotSent(false); setForgotEmail(""); }}
+                    onClick={() => {
+                      setView("login");
+                      setForgotSent(false);
+                      setForgotEmail("");
+                    }}
                     className="mt-4 text-sm text-[#2D5016] font-semibold hover:underline"
                   >
                     ← Kembali ke Login
@@ -281,7 +323,9 @@ export default function AdminLoginPage() {
                   </p>
 
                   <div className="space-y-1.5">
-                    <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">Email</label>
+                    <label className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
+                      Email
+                    </label>
                     <div className="relative">
                       <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
                       <input
@@ -322,5 +366,19 @@ export default function AdminLoginPage() {
         </p>
       </div>
     </div>
+  );
+}
+
+export default function AdminLoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-[100dvh] flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-[#2D5016]" />
+        </div>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
   );
 }

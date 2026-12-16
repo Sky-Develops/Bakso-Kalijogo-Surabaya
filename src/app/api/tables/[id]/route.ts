@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapDiningTable, RawDiningTable } from "@/lib/table-mapper";
-import { createClient } from "@/utils/supabase/server";
+import { ALL_ADMIN_ROLES, can, MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 import type { Database } from "@/types/database";
 
 const tableUpdateSchema = z.object({
@@ -14,23 +15,17 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-async function requireAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  return { supabase, user };
-}
-
 export async function PATCH(request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    ALL_ADMIN_ROLES,
+    "tables.status"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk mengubah meja." },
-      { status: 401 }
+      { error: authError || "Login staf dibutuhkan untuk mengubah meja." },
+      { status: authStatus || 403 }
     );
   }
 
@@ -44,20 +39,42 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     );
   }
 
+  const isManager = can(profile.role, "tables.manage");
+  if (!isManager && (parsed.data.number !== undefined || parsed.data.capacity !== undefined)) {
+    return NextResponse.json(
+      { error: `Kamu tidak punya izin mengubah detail meja (role: ${profile.role}).` },
+      { status: 403 }
+    );
+  }
+
   const updates: Database["public"]["Tables"]["dining_tables"]["Update"] = {};
   if (parsed.data.number !== undefined) updates.number = parsed.data.number;
   if (parsed.data.capacity !== undefined) updates.capacity = parsed.data.capacity;
   if (parsed.data.status !== undefined) updates.status = parsed.data.status;
+
+  if (Object.keys(updates).length === 0) {
+    return NextResponse.json({ error: "Tidak ada data yang diperbarui." }, { status: 400 });
+  }
 
   const { data, error } = await supabase
     .from("dining_tables")
     .update(updates)
     .eq("id", id)
     .select("id,number,capacity,status,qr_code_url,created_at,updated_at")
-    .single();
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ table: mapDiningTable(data as RawDiningTable) });
@@ -65,19 +82,37 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
 export async function DELETE(_request: Request, { params }: RouteContext) {
   const { id } = await params;
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "tables.manage"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk menghapus meja." },
-      { status: 401 }
+      { error: authError || "Login admin dibutuhkan untuk menghapus meja." },
+      { status: authStatus || 403 }
     );
   }
 
-  const { error } = await supabase.from("dining_tables").delete().eq("id", id);
+  const { data, error } = await supabase
+    .from("dining_tables")
+    .delete()
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ ok: true });

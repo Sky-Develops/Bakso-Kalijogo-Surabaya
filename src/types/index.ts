@@ -82,14 +82,19 @@ export type Order = {
   driverPhone?: string;
   tableNumber?: string;
   notes?: string;
+  deliveryProofPath?: string | null;
+  deliveredAt?: string | null;
+  deliveredBy?: string | null;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
   items: OrderItem[];
   createdAt: string;
 };
 
 export type PrintTemplate = {
-  header: string;          // Baris atas: nama toko, alamat, no WA
-  subHeader: string;       // Sub-header: tagline / keterangan tambahan
-  showLogo: boolean;       // Tampilkan nama toko besar di atas
+  header: string;
+  subHeader: string;
+  showLogo: boolean;
   showOrderNumber: boolean;
   showDate: boolean;
   showCashier: boolean;
@@ -99,8 +104,8 @@ export type PrintTemplate = {
   showSubtotal: boolean;
   showServiceFee: boolean;
   showShippingFee: boolean;
-  dividerChar: string;     // Karakter pembatas, misal "-" atau "="
-  footer: string;          // Footer bawah: ucapan terima kasih, promo, dll
+  dividerChar: string;
+  footer: string;
   paperSize: "58mm" | "80mm";
 };
 

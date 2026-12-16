@@ -3,16 +3,15 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Edit,
+  Info,
   Loader2,
   PackageX,
   Plus,
-  Search,
   ToggleLeft,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
-import { uploadMenuImage } from "@/lib/menu-image-upload";
+import { z } from "zod";
 import {
   createMenuItem,
   deleteMenuItem,
@@ -21,8 +20,13 @@ import {
   updateMenuItem,
 } from "@/lib/menu-api";
 import { formatPrice } from "@/lib/mock-data";
+import { can } from "@/lib/permissions";
+import { toUserMessage } from "@/lib/supabase-errors";
+import { useAdminRole } from "@/hooks/use-admin-role";
 import { Category, Product } from "@/types";
 import { ProductImage } from "@/components/product-image";
+import { SearchInput } from "@/components/search-input";
+import { ImageUploadField } from "@/components/image-upload-field";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -60,6 +64,23 @@ const EMPTY_FORM: MenuFormState = {
   recommendations: "",
 };
 
+const menuFormSchema = z.object({
+  categoryId: z.string().uuid("Kategori wajib dipilih."),
+  name: z.string().trim().min(3, "Nama menu minimal 3 karakter."),
+  description: z.string().optional(),
+  price: z.number().int("Harga harus berupa bilangan bulat.").min(0, "Harga minimal 0."),
+  imageUrl: z.string().optional(),
+  imageAlt: z.string().optional(),
+  badge: z.enum(["Terlaris", "Baru"]).nullable(),
+  rating: z.number().min(0, "Rating minimal 0.").max(5, "Rating maksimal 5."),
+  stockQuantity: z.number().int("Stok harus bilangan bulat.").min(0, "Stok minimal 0."),
+  isAvailable: z.boolean(),
+  spiceLevel: z.string().optional(),
+  toppings: z.array(z.string()),
+  servingTime: z.string().optional(),
+  recommendations: z.array(z.string()),
+});
+
 function toCsv(values?: string[]) {
   return values?.join(", ") ?? "";
 }
@@ -71,12 +92,18 @@ function fromCsv(value: string) {
     .filter(Boolean);
 }
 
+function parseIntegerPrice(raw: string): number {
+  const digits = raw.replace(/[^\d]/g, "");
+  if (!digits) return Number.NaN;
+  return Number.parseInt(digits, 10);
+}
+
 function productToForm(product: Product): MenuFormState {
   return {
     categoryId: product.categoryId,
     name: product.name,
     description: product.description ?? "",
-    price: product.price.toString(),
+    price: Math.round(product.price).toString(),
     imageUrl: product.imageUrl ?? "",
     imageAlt: product.imageAlt ?? "",
     badge: product.badge ?? "",
@@ -95,12 +122,13 @@ function formToPayload(form: MenuFormState): MenuItemInput {
     categoryId: form.categoryId,
     name: form.name.trim(),
     description: form.description.trim(),
-    price: Number(form.price),
+    price: parseIntegerPrice(form.price),
     imageUrl: form.imageUrl.trim(),
     imageAlt: form.imageAlt.trim(),
     badge: form.badge || null,
-    rating: Number(form.rating) || 4.8,
-    stockQuantity: Number(form.stockQuantity) || 0,
+    rating: form.rating.trim() === "" ? 4.8 : Number(form.rating),
+    stockQuantity:
+      form.stockQuantity.trim() === "" ? 0 : Number.parseInt(form.stockQuantity, 10),
     isAvailable: form.isAvailable,
     spiceLevel: form.spiceLevel.trim(),
     toppings: fromCsv(form.toppings),
@@ -109,7 +137,50 @@ function formToPayload(form: MenuFormState): MenuItemInput {
   };
 }
 
+function buildChangedMenuPayload(
+  original: Product,
+  next: MenuItemInput
+): Partial<MenuItemInput> {
+  const orig = formToPayload(productToForm(original));
+  const changed: Partial<MenuItemInput> = {};
+
+  if (next.categoryId !== orig.categoryId) changed.categoryId = next.categoryId;
+  if (next.name !== orig.name) changed.name = next.name;
+  if ((next.description ?? "") !== (orig.description ?? "")) {
+    changed.description = next.description;
+  }
+  if (next.price !== orig.price) changed.price = next.price;
+  if ((next.imageUrl ?? "") !== (orig.imageUrl ?? "")) changed.imageUrl = next.imageUrl;
+  if ((next.imageAlt ?? "") !== (orig.imageAlt ?? "")) changed.imageAlt = next.imageAlt;
+  if ((next.badge ?? null) !== (orig.badge ?? null)) changed.badge = next.badge;
+  if (next.rating !== orig.rating) changed.rating = next.rating;
+  if (next.stockQuantity !== orig.stockQuantity) {
+    changed.stockQuantity = next.stockQuantity;
+  }
+  if (next.isAvailable !== orig.isAvailable) changed.isAvailable = next.isAvailable;
+  if ((next.spiceLevel ?? "") !== (orig.spiceLevel ?? "")) {
+    changed.spiceLevel = next.spiceLevel;
+  }
+  if ((next.servingTime ?? "") !== (orig.servingTime ?? "")) {
+    changed.servingTime = next.servingTime;
+  }
+  if (JSON.stringify(next.toppings ?? []) !== JSON.stringify(orig.toppings ?? [])) {
+    changed.toppings = next.toppings;
+  }
+  if (
+    JSON.stringify(next.recommendations ?? []) !==
+    JSON.stringify(orig.recommendations ?? [])
+  ) {
+    changed.recommendations = next.recommendations;
+  }
+
+  return changed;
+}
+
 export default function AdminMenuPage() {
+  const { role } = useAdminRole();
+  const canEdit = can(role, "menu.edit");
+
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState("");
@@ -118,32 +189,6 @@ export default function AdminMenuPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [form, setForm] = useState<MenuFormState>(EMPTY_FORM);
-  const [uploadingImage, setUploadingImage] = useState(false);
-
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error("Ukuran maksimal 2MB");
-      return;
-    }
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      toast.error("Tipe file harus jpg/png/webp");
-      return;
-    }
-
-    setUploadingImage(true);
-    try {
-      const url = await uploadMenuImage(file);
-      setForm((current) => ({ ...current, imageUrl: url }));
-      toast.success("Gambar berhasil diupload");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal upload gambar");
-    } finally {
-      setUploadingImage(false);
-    }
-  };
 
   const loadMenu = useCallback(async () => {
     setLoading(true);
@@ -156,11 +201,11 @@ export default function AdminMenuPage() {
         categoryId: current.categoryId || data.categories[0]?.id || "",
       }));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal memuat menu.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => {
@@ -182,6 +227,7 @@ export default function AdminMenuPage() {
   }, [products, search]);
 
   const openCreateForm = () => {
+    if (!canEdit) return;
     setEditingProduct(null);
     setForm({
       ...EMPTY_FORM,
@@ -191,6 +237,7 @@ export default function AdminMenuPage() {
   };
 
   const openEditForm = (product: Product) => {
+    if (!canEdit) return;
     setEditingProduct(product);
     setForm(productToForm(product));
     setFormOpen(true);
@@ -198,18 +245,32 @@ export default function AdminMenuPage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!canEdit) {
+      toast.error(`Kamu tidak punya izin untuk aksi ini (role: ${role ?? "-"}).`);
+      return;
+    }
 
-    if (!form.categoryId) {
-      toast.error("Kategori wajib dipilih.");
+    const rawPayload = formToPayload(form);
+    const parsed = menuFormSchema.safeParse(rawPayload);
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Data menu tidak valid.");
       return;
     }
 
     setSaving(true);
     try {
-      const payload = formToPayload(form);
-      const result = editingProduct
-        ? await updateMenuItem(editingProduct.id, payload)
-        : await createMenuItem(payload);
+      let result: { product: Product };
+      if (editingProduct) {
+        const diff = buildChangedMenuPayload(editingProduct, parsed.data);
+        if (Object.keys(diff).length === 0) {
+          toast.info("Tidak ada perubahan pada menu.");
+          setFormOpen(false);
+          return;
+        }
+        result = await updateMenuItem(editingProduct.id, diff);
+      } else {
+        result = await createMenuItem(parsed.data);
+      }
 
       setProducts((current) => {
         if (editingProduct) {
@@ -222,13 +283,14 @@ export default function AdminMenuPage() {
       toast.success(editingProduct ? "Menu berhasil diperbarui." : "Menu berhasil ditambahkan.");
       setFormOpen(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal menyimpan menu.");
+      toast.error(toUserMessage(error, role));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (product: Product) => {
+    if (!canEdit) return;
     const ok = window.confirm(`Hapus menu "${product.name}"?`);
     if (!ok) return;
 
@@ -237,27 +299,29 @@ export default function AdminMenuPage() {
       setProducts((current) => current.filter((item) => item.id !== product.id));
       toast.success("Menu berhasil dihapus.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal menghapus menu.");
+      toast.error(toUserMessage(error, role));
     }
   };
 
   const handleToggleAvailability = async (product: Product) => {
+    if (!canEdit) return;
     try {
-      const payload = formToPayload({
-        ...productToForm(product),
-        isAvailable: !product.isAvailable,
-        stockQuantity:
-          !product.isAvailable && (product.stockQuantity ?? 0) <= 0
-            ? "20"
-            : (product.stockQuantity ?? 0).toString(),
+      const nextAvailable = !product.isAvailable;
+      const nextStock =
+        nextAvailable && (product.stockQuantity ?? 0) <= 0
+          ? 20
+          : product.stockQuantity ?? 0;
+
+      const result = await updateMenuItem(product.id, {
+        isAvailable: nextAvailable,
+        stockQuantity: nextStock,
       });
-      const result = await updateMenuItem(product.id, payload);
       setProducts((current) =>
         current.map((item) => (item.id === product.id ? result.product : item))
       );
       toast.success(result.product.isAvailable ? "Menu tersedia." : "Menu diset habis.");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Gagal mengubah status.");
+      toast.error(toUserMessage(error, role));
     }
   };
 
@@ -270,25 +334,32 @@ export default function AdminMenuPage() {
             Menu tersimpan di Supabase dan dipakai langsung oleh customer.
           </p>
         </div>
-        <button
-          onClick={openCreateForm}
-          className="flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white shadow-sm transition-colors hover:bg-primary/90"
-        >
-          <Plus className="h-5 w-5" />
-          Tambah Menu Baru
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="flex items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-white shadow-sm transition-colors hover:bg-primary/90"
+          >
+            <Plus className="h-5 w-5" />
+            Tambah Menu Baru
+          </button>
+        )}
       </div>
 
-      <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-neutral-400" />
-        <input
-          type="text"
-          placeholder="Cari nama menu atau kategori..."
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          className="w-full rounded-xl border border-neutral-300 bg-white py-2 pl-10 pr-4 text-sm outline-none focus:ring-2 focus:ring-primary/50 dark:border-neutral-700 dark:bg-neutral-900"
-        />
-      </div>
+      {role && !canEdit && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/20 dark:text-amber-300">
+          <Info className="h-4 w-4 flex-shrink-0" />
+          <span>Hanya admin yang dapat mengubah menu</span>
+        </div>
+      )}
+
+      <SearchInput
+        wrapperClassName="max-w-md"
+        placeholder="Cari nama menu atau kategori..."
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        className="rounded-xl border-neutral-300 bg-white dark:border-neutral-700 dark:bg-neutral-900"
+      />
 
       {loading ? (
         <div className="flex flex-1 items-center justify-center py-20">
@@ -333,29 +404,34 @@ export default function AdminMenuPage() {
                   <span>Stok {product.stockQuantity ?? 0}</span>
                   <span>{product.soldCount ?? 0} terjual</span>
                 </div>
-                <div className="mt-3 grid grid-cols-3 gap-2">
-                  <button
-                    onClick={() => openEditForm(product)}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
-                  >
-                    <Edit className="h-3.5 w-3.5" />
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => handleToggleAvailability(product)}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
-                  >
-                    <ToggleLeft className="h-3.5 w-3.5" />
-                    Status
-                  </button>
-                  <button
-                    onClick={() => void handleDelete(product)}
-                    className="flex items-center justify-center gap-1 rounded-lg bg-red-50 py-2 text-xs font-bold text-red-600 dark:bg-red-900/10 dark:text-red-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Hapus
-                  </button>
-                </div>
+                {canEdit && (
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openEditForm(product)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
+                    >
+                      <Edit className="h-3.5 w-3.5" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleAvailability(product)}
+                      className="flex items-center justify-center gap-1 rounded-lg border border-neutral-200 py-2 text-xs font-bold dark:border-neutral-700"
+                    >
+                      <ToggleLeft className="h-3.5 w-3.5" />
+                      Status
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(product)}
+                      className="flex items-center justify-center gap-1 rounded-lg bg-red-50 py-2 text-xs font-bold text-red-600 dark:bg-red-900/10 dark:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Hapus
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -371,7 +447,7 @@ export default function AdminMenuPage() {
                     <th className="px-5 py-4 text-right">Harga</th>
                     <th className="px-5 py-4 text-center">Stok</th>
                     <th className="px-5 py-4 text-center">Status</th>
-                    <th className="px-5 py-4 text-right">Aksi</th>
+                    {canEdit && <th className="px-5 py-4 text-right">Aksi</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
@@ -425,41 +501,59 @@ export default function AdminMenuPage() {
                         </p>
                       </td>
                       <td className="px-5 py-4 text-center align-top">
-                        <button
-                          onClick={() => handleToggleAvailability(product)}
-                          className={cn(
-                            "rounded-full px-3 py-1 text-xs font-bold",
-                            product.isAvailable
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-red-100 text-red-700"
-                          )}
-                        >
-                          {product.isAvailable ? "Tersedia" : "Habis"}
-                        </button>
-                      </td>
-                      <td className="px-5 py-4 text-right align-top">
-                        <div className="flex justify-end gap-2">
+                        {canEdit ? (
                           <button
-                            onClick={() => openEditForm(product)}
-                            className="rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-blue-500 dark:hover:bg-neutral-800"
-                            aria-label={`Edit ${product.name}`}
+                            type="button"
+                            onClick={() => void handleToggleAvailability(product)}
+                            className={cn(
+                              "rounded-full px-3 py-1 text-xs font-bold",
+                              product.isAvailable
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-red-100 text-red-700"
+                            )}
                           >
-                            <Edit className="h-4 w-4" />
+                            {product.isAvailable ? "Tersedia" : "Habis"}
                           </button>
-                          <button
-                            onClick={() => void handleDelete(product)}
-                            className="rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/10"
-                            aria-label={`Hapus ${product.name}`}
+                        ) : (
+                          <span
+                            className={cn(
+                              "inline-block rounded-full px-3 py-1 text-xs font-bold",
+                              product.isAvailable
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-red-100 text-red-700"
+                            )}
                           >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
+                            {product.isAvailable ? "Tersedia" : "Habis"}
+                          </span>
+                        )}
                       </td>
+                      {canEdit && (
+                        <td className="px-5 py-4 text-right align-top">
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(product)}
+                              className="rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-blue-500 dark:hover:bg-neutral-800"
+                              aria-label={`Edit ${product.name}`}
+                            >
+                              <Edit className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(product)}
+                              className="rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/10"
+                              aria-label={`Hapus ${product.name}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))}
                   {filteredProducts.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-6 py-12 text-center text-neutral-500">
+                      <td colSpan={canEdit ? 7 : 6} className="px-6 py-12 text-center text-neutral-500">
                         <PackageX className="mx-auto mb-3 h-10 w-10 text-neutral-300" />
                         Menu tidak ditemukan.
                       </td>
@@ -472,7 +566,7 @@ export default function AdminMenuPage() {
         </>
       )}
 
-      {formOpen && (
+      {formOpen && canEdit && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 p-4">
           <div className="mx-auto my-6 max-w-3xl rounded-xl bg-white shadow-xl dark:bg-neutral-950">
             <div className="flex items-center justify-between border-b border-neutral-100 p-4 dark:border-neutral-800">
@@ -485,6 +579,7 @@ export default function AdminMenuPage() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setFormOpen(false)}
                 className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
               >
@@ -521,12 +616,13 @@ export default function AdminMenuPage() {
               </label>
 
               <label className="grid gap-1.5 text-sm font-semibold">
-                Harga
+                Harga (Rp)
                 <input
                   value={form.price}
                   onChange={(event) => setForm({ ...form, price: event.target.value })}
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="4500"
                   className="rounded-xl border border-neutral-200 px-3 py-2 text-sm font-normal outline-none focus:ring-2 focus:ring-primary/30 dark:border-neutral-700 dark:bg-neutral-900"
                   required
                 />
@@ -559,36 +655,18 @@ export default function AdminMenuPage() {
                 />
               </label>
 
-              <label className="grid gap-1.5 text-sm font-semibold sm:col-span-2">
-                Foto Produk
-                <div className="flex gap-2 items-center">
-                  <input
-                    value={form.imageUrl}
-                    onChange={(event) => setForm({ ...form, imageUrl: event.target.value })}
-                    placeholder="https://images.unsplash.com/... (atau upload file)"
-                    className="flex-1 rounded-xl border border-neutral-200 px-3 py-2 text-sm font-normal outline-none focus:ring-2 focus:ring-primary/30 dark:border-neutral-700 dark:bg-neutral-900"
-                  />
-                  <div className="relative">
-                    <input 
-                      type="file" 
-                      accept="image/jpeg, image/png, image/webp" 
-                      onChange={handleImageUpload}
-                      className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                    />
-                    <button type="button" disabled={uploadingImage} className="flex h-[38px] items-center gap-2 rounded-xl bg-neutral-100 px-3 py-2 text-sm font-bold text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300 pointer-events-none">
-                      {uploadingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                      Upload
-                    </button>
-                  </div>
-                </div>
-                {form.imageUrl && (
-                  <div className="mt-2">
-                    <p className="text-xs text-neutral-500 mb-1">Preview:</p>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={form.imageUrl} alt="Preview" className="h-20 w-20 object-cover rounded-xl border border-neutral-200 dark:border-neutral-800" />
-                  </div>
-                )}
-              </label>
+              <div className="sm:col-span-2">
+                <ImageUploadField
+                  label="Foto Produk"
+                  value={form.imageUrl}
+                  onChange={(url) => setForm((current) => ({ ...current, imageUrl: url }))}
+                  bucket="menu-images"
+                  placeholder="https://... (atau upload file)"
+                  canUpload={canEdit}
+                  role={role}
+                  maxDimension={1200}
+                />
+              </div>
 
               <label className="grid gap-1.5 text-sm font-semibold">
                 Alt Foto

@@ -47,7 +47,7 @@ export async function createMenuItem(payload: MenuItemInput) {
   return readJson<{ product: Product }>(response);
 }
 
-export async function updateMenuItem(id: string, payload: MenuItemInput) {
+export async function updateMenuItem(id: string, payload: Partial<MenuItemInput>) {
   const response = await fetch(`/api/menu/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },

@@ -2,22 +2,15 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { mapCategory, RawMenuCategory } from "@/lib/menu-mapper";
 import { createClient } from "@/utils/supabase/server";
+import { MANAGER_ROLES, requireAdminRole } from "@/lib/admin-auth";
+import { PermissionError, toUserMessage } from "@/lib/supabase-errors";
 
 const categorySchema = z.object({
-  name: z.string().min(2),
+  name: z.string().trim().min(2, "Nama kategori minimal 2 karakter."),
   icon: z.string().optional(),
   sortOrder: z.number().int().min(0),
   isActive: z.boolean().optional(),
 });
-
-async function requireAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  return { supabase, user };
-}
 
 export async function GET() {
   const supabase = await createClient();
@@ -28,7 +21,7 @@ export async function GET() {
     .order("name", { ascending: true });
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: toUserMessage(error) }, { status: 500 });
   }
 
   return NextResponse.json({
@@ -37,12 +30,15 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const { supabase, user } = await requireAdmin();
+  const { supabase, profile, error: authError, status: authStatus } = await requireAdminRole(
+    MANAGER_ROLES,
+    "categories.edit"
+  );
 
-  if (!user) {
+  if (authError || !profile) {
     return NextResponse.json(
-      { error: "Login admin dibutuhkan untuk menambah kategori." },
-      { status: 401 }
+      { error: authError || "Akses ditolak." },
+      { status: authStatus || 403 }
     );
   }
 
@@ -66,10 +62,20 @@ export async function POST(request: Request) {
       is_active: payload.isActive ?? true,
     })
     .select("id,name,icon,sort_order,is_active")
-    .single();
+    .maybeSingle();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(error, profile.role) },
+      { status: error.code === "42501" ? 403 : 500 }
+    );
+  }
+
+  if (!data) {
+    return NextResponse.json(
+      { error: toUserMessage(new PermissionError(profile.role), profile.role) },
+      { status: 403 }
+    );
   }
 
   return NextResponse.json({ category: mapCategory(data as RawMenuCategory) }, { status: 201 });
