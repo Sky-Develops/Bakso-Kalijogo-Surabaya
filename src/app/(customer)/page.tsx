@@ -10,7 +10,8 @@ import { ProductCard } from "@/components/product-card";
 import { MenuDetailSheet } from "@/components/menu-detail-sheet";
 import { Product } from "@/types";
 import { useEffect, useState } from "react";
-import { ProductImage } from "@/components/product-image";
+import { HeroCarousel, HeroSlide } from "@/components/hero-carousel";
+import { AnimatedStat } from "@/components/animated-stat";
 
 export default function HomePage() {
   const totalItems = useCartStore((s) => s.getTotalItems());
@@ -23,6 +24,23 @@ export default function HomePage() {
   const featuredProducts = homeProducts
     .filter((product) => product.isAvailable)
     .slice(0, 4);
+
+  const heroSlides: HeroSlide[] = websiteConfig?.bannerUrl
+    ? [
+        { id: "banner", src: websiteConfig.bannerUrl, alt: "Banner promo restoran" },
+        ...featuredProducts.map((product) => ({
+          id: product.id,
+          src: product.imageUrl,
+          alt: product.imageAlt ?? product.name,
+        })),
+      ]
+    : featuredProducts.length > 0
+    ? featuredProducts.map((product) => ({
+        id: product.id,
+        src: product.imageUrl,
+        alt: product.imageAlt ?? product.name,
+      }))
+    : [{ id: heroProduct.id, src: heroProduct.imageUrl, alt: heroProduct.imageAlt ?? heroProduct.name }];
 
   useEffect(() => {
     let active = true;
@@ -101,28 +119,16 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <ProductImage
-                src={websiteConfig?.bannerUrl || heroProduct.imageUrl}
-                alt={websiteConfig?.bannerUrl ? "Banner promo restoran" : heroProduct.imageAlt ?? heroProduct.name}
+              <HeroCarousel
+                slides={heroSlides}
                 className="h-56 w-full rounded-2xl shadow-2xl shadow-black/20 md:h-72"
-                sizes="(max-width: 768px) 100vw, 460px"
-                priority
               />
             </div>
 
             <div className="mt-8 grid grid-cols-3 gap-3 border-t border-white/10 pt-5">
-              <div>
-                <p className="text-2xl font-extrabold text-primary">29+</p>
-                <p className="text-xs text-white/65">Tahun Berdiri</p>
-              </div>
-              <div>
-                <p className="text-2xl font-extrabold text-primary">500+</p>
-                <p className="text-xs text-white/65">Pelanggan/Hari</p>
-              </div>
-              <div>
-                <p className="text-2xl font-extrabold text-primary">4.9</p>
-                <p className="text-xs text-white/65">Rating</p>
-              </div>
+              <AnimatedStat value={29} suffix="+" label="Tahun Berdiri" />
+              <AnimatedStat value={500} suffix="+" label="Pelanggan/Hari" />
+              <AnimatedStat value={4.9} decimals={1} label="Rating" />
             </div>
           </div>
         </section>
