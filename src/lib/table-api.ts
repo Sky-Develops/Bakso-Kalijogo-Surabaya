@@ -50,3 +50,12 @@ export async function regenerateTableQr(id: string) {
   const response = await fetch(`/api/tables/${id}/qr`, { method: "POST" });
   return readJson<{ table: DiningTable }>(response);
 }
+
+export async function generateAllTableQrs(mode: "missing" | "all" = "missing") {
+  const response = await fetch("/api/tables/qr", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+  });
+  return readJson<{ tables: DiningTable[]; generatedCount: number }>(response);
+}

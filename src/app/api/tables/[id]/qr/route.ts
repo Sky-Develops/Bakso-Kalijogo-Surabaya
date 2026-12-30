@@ -1,22 +1,15 @@
 import { NextResponse } from "next/server";
-import { mapDiningTable, RawDiningTable, RawQrSession } from "@/lib/table-mapper";
+import { RawDiningTable } from "@/lib/table-mapper";
+import {
+  createQrForTable,
+  loadMappedTableById,
+  originFromRequest,
+} from "@/lib/server/table-qr";
 import { createClient } from "@/utils/supabase/server";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
-
-function originFromRequest(request: Request) {
-  const url = new URL(request.url);
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const forwardedProto = request.headers.get("x-forwarded-proto");
-
-  if (forwardedHost) {
-    return `${forwardedProto ?? url.protocol.replace(":", "")}://${forwardedHost}`;
-  }
-
-  return url.origin;
-}
 
 export async function POST(request: Request, { params }: RouteContext) {
   const { id } = await params;
@@ -42,42 +35,23 @@ export async function POST(request: Request, { params }: RouteContext) {
     return NextResponse.json({ error: tableError.message }, { status: 404 });
   }
 
-  await supabase
-    .from("qr_sessions")
-    .update({ is_active: false })
-    .eq("table_id", id)
-    .eq("is_active", true);
+  try {
+    const created = await createQrForTable(
+      supabase,
+      table as RawDiningTable,
+      originFromRequest(request)
+    );
+    const mapped = await loadMappedTableById(
+      supabase,
+      created.table,
+      created.session
+    );
 
-  const { data: session, error: sessionError } = await supabase
-    .from("qr_sessions")
-    .insert({
-      table_id: id,
-      table_number: table.number,
-      is_active: true,
-      expires_at: new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString(),
-    })
-    .select("id,table_id,table_number,token,is_active,expires_at,created_at")
-    .single();
-
-  if (sessionError) {
-    return NextResponse.json({ error: sessionError.message }, { status: 500 });
+    return NextResponse.json({ table: mapped });
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Gagal membuat QR meja." },
+      { status: 500 }
+    );
   }
-
-  const qrCodeUrl = `${originFromRequest(request)}/table/${table.number}?session=${
-    session.token
-  }`;
-  const { data: updatedTable, error: updateError } = await supabase
-    .from("dining_tables")
-    .update({ qr_code_url: qrCodeUrl })
-    .eq("id", id)
-    .select("id,number,capacity,status,qr_code_url,created_at,updated_at")
-    .single();
-
-  if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 });
-  }
-
-  return NextResponse.json({
-    table: mapDiningTable(updatedTable as RawDiningTable, session as RawQrSession),
-  });
 }

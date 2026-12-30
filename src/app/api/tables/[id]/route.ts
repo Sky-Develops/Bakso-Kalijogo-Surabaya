@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { mapDiningTable, RawDiningTable } from "@/lib/table-mapper";
+import { RawDiningTable } from "@/lib/table-mapper";
+import { loadMappedTableById } from "@/lib/server/table-qr";
 import { createClient } from "@/utils/supabase/server";
 
 const tableUpdateSchema = z.object({
@@ -59,7 +60,8 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ table: mapDiningTable(data as RawDiningTable) });
+  const table = await loadMappedTableById(supabase, data as RawDiningTable);
+  return NextResponse.json({ table });
 }
 
 export async function DELETE(_request: Request, { params }: RouteContext) {
