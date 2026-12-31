@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -9,7 +10,6 @@ import {
   UtensilsCrossed,
   Settings,
   LogOut,
-  Store,
   Grid,
   BarChart3,
   Coffee,
@@ -55,11 +55,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       {/* Sidebar (Desktop) */}
       <aside className="w-60 bg-white dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 flex-col hidden md:flex">
         <div className="h-16 flex items-center gap-3 px-5 border-b border-neutral-200 dark:border-neutral-800 flex-shrink-0">
-          <div className="w-8 h-8 bg-[#2D5016] rounded-lg flex items-center justify-center">
-            <Store className="w-5 h-5 text-white" />
+          <div className="w-8 h-8 flex-shrink-0 flex items-center justify-center">
+            <Image
+              src="/images/logo-bakso-kalijogo.png"
+              alt="Logo Bakso Kalijogo"
+              width={32}
+              height={32}
+              className="h-full w-full object-contain"
+            />
           </div>
           <div>
-            <span className="font-bold text-sm tracking-tight block">POS Kalijogo</span>
+            <span className="font-bold text-sm tracking-tight block">POS Bakso Kalijogo</span>
             <span className="text-[10px] text-neutral-400">Admin Panel</span>
           </div>
         </div>
@@ -101,10 +107,16 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         {/* Mobile Header */}
         <header className="h-14 bg-white dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between px-4 md:hidden flex-shrink-0">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 bg-[#2D5016] rounded-lg flex items-center justify-center">
-              <Store className="w-4 h-4 text-white" />
+            <div className="w-7 h-7 flex-shrink-0 flex items-center justify-center">
+              <Image
+                src="/images/logo-bakso-kalijogo.png"
+                alt="Logo Bakso Kalijogo"
+                width={28}
+                height={28}
+                className="h-full w-full object-contain"
+              />
             </div>
-            <span className="font-bold">POS Kalijogo</span>
+            <span className="font-bold">POS Bakso Kalijogo</span>
           </div>
           <button
             onClick={handleLogout}

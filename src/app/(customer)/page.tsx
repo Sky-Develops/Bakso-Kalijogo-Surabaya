@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { MapPin, MessageCircle, QrCode, ShoppingCart, Store } from "lucide-react";
+import Image from "next/image";
+import { MapPin, MessageCircle, QrCode, ShoppingCart } from "lucide-react";
 import { useCartStore } from "@/store/cart-store";
 import { useSettingsStore } from "@/store/settings-store";
 import { products } from "@/lib/mock-data";
@@ -68,11 +69,17 @@ export default function HomePage() {
           <div className="mx-auto max-w-6xl">
             <div className="mb-8 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/12">
+                <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-white/12">
                   {websiteConfig?.logoUrl ? (
                     <img src={websiteConfig.logoUrl} alt={settings?.restaurantName || "Logo restoran"} className="h-full w-full rounded-lg object-cover" />
                   ) : (
-                    <Store className="h-5 w-5" />
+                    <Image
+                      src="/images/logo-bakso-kalijogo.png"
+                      alt="Logo Bakso Kalijogo"
+                      width={36}
+                      height={36}
+                      className="h-full w-full object-contain"
+                    />
                   )}
                 </div>
                 <span className="text-lg font-bold">{settings?.restaurantName || "Bakso Kalijogo"}</span>

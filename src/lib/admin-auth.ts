@@ -16,6 +16,7 @@ export function canAccessAdminPath(role: AdminRole, pathname: string) {
 
   return (
     pathname === "/admin" ||
+    pathname.startsWith("/admin/cashier") ||
     pathname.startsWith("/admin/orders") ||
     pathname.startsWith("/admin/tables")
   );

@@ -56,7 +56,7 @@ export default function MenuPage() {
       const matchesCategory =
         activeCategory === "all" || product.categoryId === activeCategory;
       const matchesSearch = product.name.toLowerCase().includes(keyword);
-      return matchesCategory && matchesSearch;
+      return matchesCategory && matchesSearch && product.isAvailable;
     });
   }, [activeCategory, menuProducts, search]);
 
@@ -72,7 +72,9 @@ export default function MenuPage() {
       .filter((category) => category.id !== "all")
       .map((category) => ({
         categoryName: category.name,
-        items: menuProducts.filter((product) => product.categoryId === category.id),
+        items: menuProducts.filter(
+          (product) => product.categoryId === category.id && product.isAvailable
+        ),
       }))
       .filter((group) => group.items.length > 0);
   }, [activeCategory, filtered, menuCategories, menuProducts, search]);
